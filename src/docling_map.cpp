@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <ctime>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -1775,7 +1776,6 @@ void DoclingMapper::on_embedded_object(const officev1::EmbeddedObject& object) {
       for (const officev1::EmbeddedChartSeries& one : series) {
         docv1::PictureBarChartData* bars =
             picture->add_annotations()->mutable_bar_chart();
-        bars->set_kind("bar_chart_data");
         bars->set_title(chart.title());
         bars->set_x_axis_label(chart.x_axis_title());
         bars->set_y_axis_label(chart.y_axis_title());
@@ -1793,7 +1793,6 @@ void DoclingMapper::on_embedded_object(const officev1::EmbeddedObject& object) {
     case officev1::EMBEDDED_CHART_KIND_AREA: {
       docv1::PictureLineChartData* lines =
           picture->add_annotations()->mutable_line_chart();
-      lines->set_kind("line_chart_data");
       lines->set_title(chart.title());
       lines->set_x_axis_label(chart.x_axis_title());
       lines->set_y_axis_label(chart.y_axis_title());
@@ -1813,7 +1812,6 @@ void DoclingMapper::on_embedded_object(const officev1::EmbeddedObject& object) {
       for (const officev1::EmbeddedChartSeries& one : series) {
         docv1::PicturePieChartData* pie =
             picture->add_annotations()->mutable_pie_chart();
-        pie->set_kind("pie_chart_data");
         pie->set_title(chart.title());
         if (!one.label().empty()) pie->set_series_name(one.label());
         for (int i = 0; i < one.values_y_size(); i++) {
@@ -1830,7 +1828,6 @@ void DoclingMapper::on_embedded_object(const officev1::EmbeddedObject& object) {
       for (const officev1::EmbeddedChartSeries& one : series) {
         docv1::PictureScatterChartData* scatter =
             picture->add_annotations()->mutable_scatter_chart();
-        scatter->set_kind("scatter_chart_data");
         scatter->set_title(chart.title());
         scatter->set_x_axis_label(chart.x_axis_title());
         scatter->set_y_axis_label(chart.y_axis_title());
@@ -1852,7 +1849,6 @@ void DoclingMapper::on_embedded_object(const officev1::EmbeddedObject& object) {
   // representable, including kinds with no typed variant above.
   docv1::PictureTabularChartData* tabular =
       picture->add_annotations()->mutable_tabular_chart();
-  tabular->set_kind("tabular_chart_data");
   tabular->set_title(chart.title());
   docv1::TableItem scratch;
   fold_table(chart.tabular(), &scratch);
@@ -2031,6 +2027,7 @@ void DoclingMapper::on_sheet_named_range(
   docv1::NamedRange* out = document_.add_named_ranges();
   out->set_name(range.name());
   out->set_kind("named");
+  out->set_kind_enum(docv1::NAMED_RANGE_KIND_NAMED);
   // The office core's NamedRangeFlag bits (com.sun.star.sheet).
   constexpr int32_t kFilterCriteria = 1;
   constexpr int32_t kPrintArea = 2;
@@ -2062,6 +2059,7 @@ void DoclingMapper::on_sheet_database_range(
   docv1::NamedRange* out = document_.add_named_ranges();
   out->set_name(range.name());
   out->set_kind("database");
+  out->set_kind_enum(docv1::NAMED_RANGE_KIND_DATABASE);
   set_grid_span(range.range(), std::string(), out->mutable_range());
   if (range.sheet_index() >= 0) {
     pending_range_sheets_.emplace_back(document_.named_ranges_size() - 1,
@@ -2271,6 +2269,15 @@ void DoclingMapper::on_tracked_change(const officev1::TrackedChange& change) {
   std::ranges::transform(kind, kind.begin(),
                          [](unsigned char c) { return std::tolower(c); });
   record->set_kind(kind);
+  auto change_kind_enum = [](std::string_view lowered) -> std::optional<docv1::ChangeKind> {
+    if (lowered == "insert") return docv1::CHANGE_KIND_INSERT;
+    if (lowered == "delete") return docv1::CHANGE_KIND_DELETE;
+    if (lowered == "format") return docv1::CHANGE_KIND_FORMAT;
+    return std::nullopt;
+  };
+  if (const auto typed = change_kind_enum(kind)) {
+    record->set_kind_enum(*typed);
+  }
   record->set_author(change.author());
   if (change.has_epoch_ms()) {
     set_instant(change.epoch_ms(), record->mutable_timestamp());
@@ -2288,6 +2295,9 @@ void DoclingMapper::on_tracked_change(const officev1::TrackedChange& change) {
     std::ranges::transform(successor_kind, successor_kind.begin(),
                            [](unsigned char c) { return std::tolower(c); });
     out->set_kind(successor_kind);
+    if (const auto typed = change_kind_enum(successor_kind)) {
+      out->set_kind_enum(*typed);
+    }
     out->set_author(successor.author());
     if (successor.has_epoch_ms()) {
       set_instant(successor.epoch_ms(), out->mutable_timestamp());

@@ -2834,6 +2834,17 @@ void verify_wire_fields_reach_the_document() {
   }
   {
     officev1::StreamPagesResponse event;
+    officev1::TrackedChange* change = event.mutable_tracked_change();
+    change->set_index(1);
+    change->set_kind(officev1::TRACKED_CHANGE_KIND_STYLE);
+    change->set_kind_name("Style");
+    change->set_author("Cara");
+    change->set_char_start(7);
+    change->set_char_end(9);
+    mapper.consume(event);
+  }
+  {
+    officev1::StreamPagesResponse event;
     officev1::SheetNamedRange* range = event.mutable_sheet_named_range();
     range->set_name("Everything");
     range->set_content("$Data.$A$1:$B$3");
@@ -2872,11 +2883,19 @@ void verify_wire_fields_reach_the_document() {
               && link->hyperlink_name() == "Home",
           "wire: a hyperlink keeps its target frame and name");
 
-  require(document.changes_size() == 1, "wire: one change record");
+  require(document.changes_size() == 2, "wire: two change records");
   const docv1::ChangeRecord& change = document.changes(0);
+  require(change.kind() == "format" && change.has_kind_enum()
+              && change.kind_enum() == docv1::CHANGE_KIND_FORMAT,
+          "wire: a tracked change types format");
+  const docv1::ChangeRecord& custom_change = document.changes(1);
+  require(custom_change.kind() == "style" && !custom_change.has_kind_enum(),
+          "wire: an unmapped tracked change keeps raw kind and leaves kind_enum unset");
   require(change.has_comment() && change.comment() == "bolded it",
           "wire: a tracked change keeps its comment");
   require(change.has_successor() && change.successor().kind() == "insert"
+              && change.successor().has_kind_enum()
+              && change.successor().kind_enum() == docv1::CHANGE_KIND_INSERT
               && change.successor().author() == "Alice"
               && change.successor().has_timestamp()
               && change.successor().timestamp().seconds() == -86400
@@ -2888,15 +2907,19 @@ void verify_wire_fields_reach_the_document() {
     ranges[range.name()] = &range;
   }
   const docv1::NamedRange* all = ranges["Everything"];
-  require(all != nullptr && all->filter_criteria() && all->print_area()
+  require(all != nullptr && all->kind_enum() == docv1::NAMED_RANGE_KIND_NAMED
+              && all->filter_criteria() && all->print_area()
               && all->repeat_columns() && all->repeat_rows() && all->hidden(),
           "wire: a defined name keeps its flag bits");
   const docv1::NamedRange* plain = ranges["Plain"];
-  require(plain != nullptr && !plain->filter_criteria() && !plain->print_area()
+  require(plain != nullptr && plain->kind_enum() == docv1::NAMED_RANGE_KIND_NAMED
+              && !plain->filter_criteria() && !plain->print_area()
               && !plain->repeat_columns() && !plain->repeat_rows()
               && !plain->hidden(),
           "wire: a name without flags sets none");
-  require(ranges["Orders"] != nullptr && ranges["Orders"]->auto_filter(),
+  require(ranges["Orders"] != nullptr
+              && ranges["Orders"]->kind_enum() == docv1::NAMED_RANGE_KIND_DATABASE
+              && ranges["Orders"]->auto_filter(),
           "wire: a database range keeps its auto filter");
 }
 
