@@ -65,7 +65,7 @@ now, and the map copies are gone.
 | Shape identity | `TextItemBase.shape` / `PictureItem.shape` (`ShapeMeta`): shape type, name, text-frame chain names, z order, rotation in degrees |
 | Footnote and endnote attribution | `TextItemBase.footnote_meta`: label, endnote flag |
 | Index attribution | `TextItemBase.index_meta`: the source's index service name and title |
-| The property block | `DocumentMeta`: subject, `modified_by`, printed instant and printer, template, editing cycles and duration, `DocumentStatistics`, typed `UserProperty` values |
+| The property block | `DocumentMeta`: subject, `modified_by`, printed instant and printer, template, editing cycles and duration, `DocumentStatistics` (a text document's `characters` is counted from the extracted text: Unicode code points, spaces included, of the body, tables, footnotes and endnotes, text frames, and each used page style's header and footer, with no paragraph breaks, list labels, comments or drawing-shape text; the other counts are the office core's), typed `UserProperty` values |
 | Page styles | `Document.page_styles` (`PageStyle`): name, size, four margins, column count |
 | Named and database ranges | `Document.named_ranges` (`NamedRange`): name, `GridSpan`, header and totals flags, kind; a defined name's NamedRangeFlag bits as `filter_criteria`, `print_area`, `repeat_columns`, `repeat_rows`, `hidden`; a database range's `auto_filter` |
 | Pivot tables | `Document.pivots` (`PivotSpec`): name, source and output `GridSpan`, the four axis field lists |
