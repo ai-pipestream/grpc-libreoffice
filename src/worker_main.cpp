@@ -98,6 +98,13 @@ bool on_tmpfs(const std::string& path) {
 // intermittently on image-heavy decks, killing the worker mid-stream with
 // "Unspecified Application Error". The worker is one document and exits
 // when it is done, so there is nothing to reclaim by swapping.
+// The slide sorter stays hidden. Shown, it gives a presentation view a
+// thumbnail queue that the office core's main loop works through on a timer,
+// painting slides at thumbnail scale between the worker's own page paints.
+// Those paints share the shapes' cached drawing with the page renders, so
+// whether a page reuses a thumbnail-scale drawing depends on timing, and the
+// same deck renders with sub-pixel differences from run to run. Nothing
+// reads the thumbnails.
 constexpr char kProfileSeed[] =
     R"(<?xml version="1.0" encoding="UTF-8"?>
 <oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
@@ -106,6 +113,8 @@ constexpr char kProfileSeed[] =
 <item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item>
 <item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="BlockUntrustedRefererLinks" oor:op="fuse"><value>true</value></prop></item>
 <item oor:path="/org.openoffice.Office.Common/Cache/GraphicManager"><prop oor:name="GraphicSwappingEnabled" oor:op="fuse"><value>false</value></prop></item>
+<item oor:path="/org.openoffice.Office.Impress/MultiPaneGUI/SlideSorterBar/Visible"><prop oor:name="ImpressView" oor:op="fuse"><value>false</value></prop></item>
+<item oor:path="/org.openoffice.Office.Impress/MultiPaneGUI/SlideSorterBar/Visible"><prop oor:name="NotesView" oor:op="fuse"><value>false</value></prop></item>
 </oor:items>
 )";
 
