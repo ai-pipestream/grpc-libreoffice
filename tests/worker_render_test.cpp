@@ -1688,6 +1688,89 @@ void verify_document_category() {
   require(metadata_events == 1, "one metadata event for the category fixture");
 }
 
+// A flat ODT whose stored statistics are wrong, with text in every place the
+// character count covers: the body (one character outside the BMP), a table
+// with a table inside a cell, a footnote, a header, and a file-name field in
+// its full form, which extraction prints as the copy's bare name, doc.fodt.
+constexpr char kCountedFodt[] = R"(<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+ xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+ xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+ xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+ xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0"
+ office:version="1.3"
+ office:mimetype="application/vnd.oasis.opendocument.text">
+ <office:meta>
+  <meta:document-statistic meta:character-count="7" meta:non-whitespace-character-count="6"/>
+ </office:meta>
+ <office:automatic-styles>
+  <style:page-layout style:name="PL"><style:header-style/></style:page-layout>
+ </office:automatic-styles>
+ <office:master-styles>
+  <style:master-page style:name="Standard" style:page-layout-name="PL">
+   <style:header><text:p>Head</text:p></style:header>
+  </style:master-page>
+ </office:master-styles>
+ <office:body><office:text>
+  <text:p>Alpha beta.<text:note text:id="n1" text:note-class="footnote"><text:note-citation>1</text:note-citation><text:note-body><text:p>Noted.</text:p></text:note-body></text:note></text:p>
+  <text:p>File <text:file-name text:display="full">C:\old\report.odt</text:file-name><text:s/>end.</text:p>
+  <text:p>a&#x1F600;b</text:p>
+  <table:table table:name="Outer">
+   <table:table-column/>
+   <table:table-row><table:table-cell><text:p>x y</text:p></table:table-cell></table:table-row>
+   <table:table-row><table:table-cell><text:p>in</text:p>
+    <table:table table:name="Inner"><table:table-column/>
+     <table:table-row><table:table-cell><text:p>deep</text:p></table:table-cell></table:table-row>
+    </table:table>
+   </table:table-cell></table:table-row>
+  </table:table>
+ </office:text></office:body>
+</office:document>
+)";
+
+// The character counts are the extracted text's own: exact, not the stored
+// figures, and the same on every conversion while four run at once.
+void verify_characters_are_counted_from_the_text() {
+  constexpr int kAtOnce = 4;
+  constexpr int kRounds = 3;
+  std::vector<std::string> problems(kAtOnce);
+  std::vector<std::jthread> threads;
+  for (int t = 0; t < kAtOnce; t++) {
+    threads.emplace_back([&problems, t] {
+      for (int round = 0; round < kRounds; round++) {
+        std::vector<std::string> payloads;
+        const auto outcome = run("pages", "fodt", kCountedFodt, &payloads);
+        if (outcome.kind != grlibre::WorkerOutcome::Kind::kOk) {
+          problems[t] += "render failed: " + outcome.detail + "; ";
+          continue;
+        }
+        int metadata_events = 0;
+        for (const std::string& payload : payloads) {
+          officev1::StreamPagesResponse event;
+          if (!event.ParseFromString(payload)) problems[t] += "unparsed event; ";
+          if (!event.has_metadata()) continue;
+          metadata_events++;
+          const auto& stats = event.metadata().statistics();
+          const auto all = stats.find("CharacterCount");
+          const auto tight = stats.find("NonWhitespaceCharacterCount");
+          if (all == stats.end() || all->second != 51 ||
+              tight == stats.end() || tight->second != 47) {
+            problems[t] += "counts "
+                + (all == stats.end() ? "none" : std::to_string(all->second)) + "/"
+                + (tight == stats.end() ? "none" : std::to_string(tight->second))
+                + ", want 51/47; ";
+          }
+        }
+        if (metadata_events != 1) problems[t] += "no single metadata event; ";
+      }
+    });
+  }
+  threads.clear();
+  for (const std::string& problem : problems) {
+    require(problem.empty(), "counted characters: " + problem);
+  }
+}
+
 // A flat ODT whose dates fall before 1970: the creation date, a dated
 // custom property, and a comment.
 constexpr char kOldDatesFodt[] = R"(<?xml version="1.0" encoding="UTF-8"?>
@@ -5626,6 +5709,7 @@ int main() {
   verify_typed_presentation();
   verify_part_selection();
   verify_document_category();
+  verify_characters_are_counted_from_the_text();
   verify_dates_before_1970();
   verify_embedded_objects();
   verify_embedded_object_coverage();
