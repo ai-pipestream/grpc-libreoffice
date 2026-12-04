@@ -1,5 +1,7 @@
 #include "uno_extract.h"
 
+#include "writer_characters.h"
+
 #include <dlfcn.h>
 
 #include <algorithm>
@@ -640,6 +642,28 @@ void read_user_properties(
   }
 }
 
+std::string plain_paragraph_text(
+    const Reference<css::container::XEnumerationAccess>& paragraph);
+
+// Replaces the office core's character counts of a text document with counts
+// of the extracted text, or removes them when the text cannot be counted.
+void set_counted_characters(const Reference<css::frame::XModel>& model,
+                            google::protobuf::Map<std::string, int64_t>* statistics,
+                            Warner& warner) {
+  const Reference<css::text::XTextDocument> document(model, UNO_QUERY);
+  if (!document.is()) return;
+  statistics->erase("CharacterCount");
+  statistics->erase("NonWhitespaceCharacterCount");
+  try {
+    const CharacterCounts counts =
+        count_writer_characters(document, plain_paragraph_text);
+    (*statistics)["CharacterCount"] = counts.all;
+    (*statistics)["NonWhitespaceCharacterCount"] = counts.non_whitespace;
+  } catch (const css::uno::Exception& error) {
+    warner.warn("characters not counted", error);
+  }
+}
+
 bool emit_metadata(const Reference<css::frame::XModel>& model,
                    const EmitFn& emit_fn, Warner& warner) {
   Reference<css::document::XDocumentPropertiesSupplier> supplier(model, UNO_QUERY);
@@ -687,6 +711,7 @@ bool emit_metadata(const Reference<css::frame::XModel>& model,
       (*metadata->mutable_statistics())[utf8(stat.Name)] = count;
     }
   }
+  set_counted_characters(model, metadata->mutable_statistics(), warner);
   read_user_properties(props, metadata, warner);
   return emit_fn(event);
 }
@@ -1937,6 +1962,56 @@ std::string text_field_target(const Reference<css::text::XTextField>& field) {
   return std::string();
 }
 
+// What one field portion prints: the rendered result, with a file-name field
+// naming the upload. Empty for a field that renders nothing. Throws when the
+// field refuses its presentation.
+std::string field_result(const Reference<css::text::XTextRange>& range,
+                         const Reference<css::text::XTextField>& field,
+                         const std::string& code) {
+  if (code == "FileName") {
+    return file_name_field_text(
+        Reference<css::beans::XPropertySet>(field, UNO_QUERY));
+  }
+  std::string resolved = utf8(range->getString());
+  if (resolved.empty() && field.is()) resolved = utf8(field->getPresentation(false));
+  return resolved;
+}
+
+// The field behind a field portion; empty when the portion exposes none.
+Reference<css::text::XTextField> portion_field(
+    const Reference<css::beans::XPropertySet>& props) {
+  Reference<css::text::XTextField> field;
+  try {
+    props->getPropertyValue("TextField") >>= field;
+  } catch (const css::beans::UnknownPropertyException&) {
+    // Expected probe result: a field portion may not expose its field.
+  }
+  return field;
+}
+
+// A paragraph's text as fill_runs emits it, without the runs.
+std::string plain_paragraph_text(
+    const Reference<css::container::XEnumerationAccess>& paragraph) {
+  std::string text;
+  const Reference<css::container::XEnumeration> portions = paragraph->createEnumeration();
+  while (portions->hasMoreElements()) {
+    const css::uno::Any element = portions->nextElement();
+    const Reference<css::text::XTextRange> range(element, UNO_QUERY);
+    const Reference<css::beans::XPropertySet> props(element, UNO_QUERY);
+    if (!range.is() || !props.is()) continue;
+    rtl::OUString type;
+    props->getPropertyValue("TextPortionType") >>= type;
+    if (type == "Text") {
+      text += utf8(range->getString());
+    } else if (type == "TextField") {
+      const Reference<css::text::XTextField> field = portion_field(props);
+      text += field_result(range, field,
+                           field.is() ? text_field_code(field) : std::string());
+    }
+  }
+  return text;
+}
+
 // Appends the rendered result of one field portion as a run tagged with the
 // field's own type. Field results are the printed page numbers, dates,
 // cross-references, caption numbers, and mail-merge values a reader sees;
@@ -1947,23 +2022,13 @@ void fill_field_run(const Reference<css::text::XTextRange>& range,
                     const std::string& label,
                     google::protobuf::RepeatedPtrField<officev1::TextRun>* runs,
                     int64_t* offset, MarkerCollector* marks, Warner& warner) {
-  Reference<css::text::XTextField> field;
-  try {
-    props->getPropertyValue("TextField") >>= field;
-  } catch (const css::beans::UnknownPropertyException&) {
-    // Expected probe result: a field portion may not expose its field.
-  }
+  const Reference<css::text::XTextField> field = portion_field(props);
   std::string code = field.is() ? text_field_code(field) : std::string();
-  std::string resolved = utf8(range->getString());
-  if (code == "FileName") {
-    resolved = file_name_field_text(
-        Reference<css::beans::XPropertySet>(field, UNO_QUERY));
-  } else if (resolved.empty() && field.is()) {
-    try {
-      resolved = utf8(field->getPresentation(false));
-    } catch (const css::uno::Exception& error) {
-      warner.warn(label + " field presentation query failed", error);
-    }
+  std::string resolved;
+  try {
+    resolved = field_result(range, field, code);
+  } catch (const css::uno::Exception& error) {
+    warner.warn(label + " field presentation query failed", error);
   }
   if (resolved.empty()) return;
   officev1::TextRun* run = runs->Add();
