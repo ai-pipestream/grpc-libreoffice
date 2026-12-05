@@ -6,7 +6,7 @@ name: Publish Image
 #
 # Images publish from GitHub, the fleet's publishing forge; the Forgejo copy
 # of this workflow skips every job and pushes nothing. Forgejo Actions does
-# not implement the artifact protocol that actions/upload-artifact@v7 and
+# not implement the artifact protocol that actions/upload-artifact@v4 and
 # later speak (they stop with "not currently supported on GHES"), and the
 # build legs hand their digests to the publish job as artifacts. The
 # Forgejo registry (git.rokkon.com) also receives the digests and tags when
