@@ -1,6 +1,14 @@
 # Build stage: toolchain, LibreOfficeKit headers, and a full LibreOffice so
 # the render tests run real conversions before an image can exist.
+#
+# LibreOffice comes from The Document Foundation's fresh releases as packaged
+# in the LibreOffice team's Launchpad PPA (docker/libreoffice-ppa.sources,
+# key inline; plain http, since the base image has no CA bundle and apt
+# checks the PPA's signature itself), not from Ubuntu's archive, which
+# carries the older still branch. Both stages install from it, so the
+# headers the build compiles against are the runtime's own.
 FROM ubuntu:26.04 AS build
+COPY docker/libreoffice-ppa.sources /etc/apt/sources.list.d/libreoffice-ppa.sources
 RUN apt-get update && apt-get install -y --no-install-recommends \
       g++ cmake ninja-build git ca-certificates libgoogle-perftools-dev \
       poppler-utils \
@@ -54,6 +62,7 @@ RUN set -e; deps=build/_deps; tp=$deps/grpc-src/third_party; out=build/licenses;
 # runs after this layer; this image makes none. The RUN fails if any of it
 # is still on disk, and scripts/smoke-test.sh checks the published image.
 FROM ubuntu:26.04
+COPY docker/libreoffice-ppa.sources /etc/apt/sources.list.d/libreoffice-ppa.sources
 RUN printf '%s\n' \
       'path-exclude=/usr/lib/libreoffice/program/xpdfimport' \
       'path-exclude=/usr/lib/libreoffice/program/libpdfimportlo.so' \
