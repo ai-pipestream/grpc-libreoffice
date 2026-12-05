@@ -649,8 +649,12 @@ message DocumentMetadata {
   string language = 13;
   // Name of the template the document was created from; empty when none.
   string template_name = 14;
-  // The producing application's document statistics, numeric by name, for
-  // example WordCount, CharacterCount, ParagraphCount, PageCount.
+  // The document statistics, numeric by name, for example WordCount,
+  // CharacterCount, ParagraphCount, PageCount. The producing application's
+  // values, except a text document's CharacterCount and
+  // NonWhitespaceCharacterCount: those count the Unicode code points of the
+  // extracted text, with and without white space (see
+  // docs/document-mapping.md), and are left out when counting fails.
   map<string, int64> statistics = 15;
   // Custom properties stored in the document, with their original types.
   repeated UserProperty user_properties = 16;
