@@ -58,7 +58,13 @@ const std::unordered_map<std::string, std::string> kContentTypes = {
     {"application/vnd.openxmlformats-officedocument.presentationml.presentation", "pptx"},
     {"application/vnd.oasis.opendocument.presentation", "odp"},
     {"application/vnd.oasis.opendocument.graphics", "odg"},
-    {"application/vnd.visio", "vsd"}};
+    {"application/vnd.visio", "vsd"},
+    // An encrypted Office Open XML package: an OLE compound file whose
+    // EncryptedPackage stream hides whether it is a docx, xlsx or pptx. The
+    // core finds the real type once a password decrypts it, whatever
+    // extension it is staged under, so it is staged as a docx and reports
+    // the format of the type that loaded (lok_engine.cpp).
+    {"application/x-tika-ooxml-protected", "docx"}};
 
 std::string lowercase(std::string value) {
   for (char& c : value) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));

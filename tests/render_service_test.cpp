@@ -83,7 +83,8 @@ StreamResult stream_pages(const std::shared_ptr<grpc::Channel>& channel,
                           int page_quality = 0,
                           const officev1::StreamOptions* extra = nullptr,
                           const std::vector<std::pair<std::string, std::string>>&
-                              metadata = {}) {
+                              metadata = {},
+                          const std::string& content_type = "") {
   auto stub = officev1::OfficeRenderService::NewStub(channel);
   grpc::ClientContext context;
   for (const auto& [key, value] : metadata) context.AddMetadata(key, value);
@@ -110,6 +111,7 @@ StreamResult stream_pages(const std::shared_ptr<grpc::Channel>& channel,
     officev1::DocumentChunk* chunk = request.mutable_chunk();
     chunk->set_document_id("test-doc");
     chunk->set_filename(filename);
+    chunk->set_content_type(content_type);
     if (offset < bytes.size()) {
       chunk->set_data(bytes.substr(offset, chunk_size));
     }
@@ -669,6 +671,26 @@ int main() {
                                {"document-password-bin", kEncryptedDocxPassword}});
     require(right.status.ok(), "the right password renders: " + right.status.error_message());
     require(right.pages >= 1 && right.paragraphs >= 1, "decrypted pages and paragraphs");
+    require(right.info.source_format() == "docx", "the decrypted docx reports docx");
+
+    // Sent without a name, an encrypted package is known only as protected
+    // OOXML; the core decrypts it and the loaded type names the format. A
+    // package under the wrong OOXML name reports what it holds.
+    auto nameless = stream_pages(channel, locked, "", true, false, 0, 0, 0, 0, 0, nullptr,
+                                 {{"document-password", kEncryptedDocxPassword}},
+                                 "application/x-tika-ooxml-protected");
+    require(nameless.status.ok(),
+            "a nameless protected package renders: " + nameless.status.error_message());
+    require(nameless.info.source_format() == "docx" &&
+                nameless.info.document_type() == "text",
+            "the nameless package reports the loaded docx: " +
+                nameless.info.source_format());
+    require(nameless.paragraphs >= 1, "the nameless package's paragraphs");
+    auto misnamed = stream_pages(channel, locked, "locked.xlsx", true, false, 0, 0, 0, 0, 0,
+                                 nullptr, {{"document-password", kEncryptedDocxPassword}});
+    require(misnamed.status.ok(), "a misnamed package renders: " + misnamed.status.error_message());
+    require(misnamed.info.source_format() == "docx",
+            "a misnamed package reports what it holds: " + misnamed.info.source_format());
   }
 
   // The per-request DPI override: a 48-dpi render of the same document must

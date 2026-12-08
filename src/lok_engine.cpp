@@ -63,6 +63,20 @@ std::string doc_type_name(int type) {
   }
 }
 
+// The format a loaded document reports. An Office Open XML extension names
+// the family the core detected rather than the staged one: an encrypted
+// package is staged as a docx whatever it holds (render_service.cpp), and a
+// misnamed package loads by its content all the same.
+std::string loaded_source_format(const std::string& extension, int type) {
+  if (extension != "docx" && extension != "xlsx" && extension != "pptx") return extension;
+  switch (type) {
+    case LOK_DOCTYPE_TEXT: return "docx";
+    case LOK_DOCTYPE_SPREADSHEET: return "xlsx";
+    case LOK_DOCTYPE_PRESENTATION: return "pptx";
+    default: return extension;
+  }
+}
+
 // Writer reports its pages as "x, y, w, h; x, y, w, h; ..." in twips.
 std::vector<PageRect> parse_page_rectangles(const char* rectangles) {
   std::vector<PageRect> pages;
@@ -530,7 +544,9 @@ int run_render(const RenderOptions& options, int out_fd, std::string* error) {
   }
   document->initializeForRendering(nullptr);
   std::vector<std::string> option_warnings;
-  set_source_name(options.source_name.empty() ? "doc." + options.extension
+  int type = document->getDocumentType();
+  const std::string source_format = loaded_source_format(options.extension, type);
+  set_source_name(options.source_name.empty() ? "doc." + source_format
                                               : options.source_name);
   // A requested tracked-change display or form value is applied or the
   // whole request is refused; nothing has been emitted at this point.
@@ -552,7 +568,6 @@ int run_render(const RenderOptions& options, int out_fd, std::string* error) {
     return kExitRedactionRefused;
   }
 
-  int type = document->getDocumentType();
   std::vector<PageRect> pages;
   if (type == LOK_DOCTYPE_TEXT) {
     char* rectangles = document->getPartPageRectangles();
@@ -698,7 +713,7 @@ int run_render(const RenderOptions& options, int out_fd, std::string* error) {
 
   bool bgra = document->getTileMode() == LOK_TILEMODE_BGRA;
   officev1::DocumentInfo info;
-  info.set_source_format(options.extension);
+  info.set_source_format(source_format);
   info.set_page_count(static_cast<int>(pages.size()));
   info.set_document_type(doc_type_name(type));
   for (const PageRect& page : pages) {
