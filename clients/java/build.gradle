@@ -4,7 +4,7 @@ plugins {
 }
 
 def grpcVersion = '1.86.0'
-def protobufVersion = '4.36.2'
+def protobufVersion = '4.37.0'
 
 repositories {
     mavenCentral()
