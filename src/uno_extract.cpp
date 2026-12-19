@@ -2558,6 +2558,8 @@ bool portable_graphic_mime(const rtl::OUString& mime) {
   return false;
 }
 
+bool metafile_render_only = false;
+
 void encode_graphic(const Reference<css::graphic::XGraphic>& graphic,
                     const Reference<css::graphic::XGraphicProvider>& provider,
                     const std::string& label, std::string* mime_type,
@@ -2576,6 +2578,7 @@ void encode_graphic(const Reference<css::graphic::XGraphic>& graphic,
   } catch (const css::uno::Exception& error) {
     warner.note(label + " mime type query failed", error);
   }
+  if (metafile_render_only && portable_graphic_mime(mime)) return;
   if (!portable_graphic_mime(mime)) mime = "image/png";
   rtl::Reference<MemoryStream> sink(new MemoryStream);
   css::uno::Sequence<css::beans::PropertyValue> store_args(2);
@@ -5346,6 +5349,8 @@ bool emit_typed_content_with(const PartSelection& parts, SelectionProbe* probe,
 }
 
 }  // namespace
+
+void set_metafile_render_only(bool on) { metafile_render_only = on; }
 
 TypedContentResult emit_typed_content(const PartSelection& parts,
                                       SelectionProbe* probe,

@@ -88,6 +88,10 @@ struct SelectionProbe {
 // probe, when non-null, enables per-line rectangle measurement for the
 // LINE_RECTS part; pass null when the part is unselected or the flush
 // primitive is unavailable.
+// While set, encode_graphic rasterizes only metafile graphics and keeps
+// nothing: picture_prewarm.h runs one walk this way before painting.
+void set_metafile_render_only(bool on);
+
 enum class TypedContentResult {
   // Every selected part was walked to its end.
   kComplete,
