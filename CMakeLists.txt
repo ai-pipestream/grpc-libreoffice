@@ -174,6 +174,7 @@ endif()
 add_executable(grlibre-worker
   src/worker_main.cpp
   src/lok_engine.cpp
+  src/picture_prewarm.cpp
   src/uno_extract.cpp
   src/writer_characters.cpp
   src/png_encode.cpp
@@ -212,7 +213,7 @@ endif()
 
 if(BUILD_TESTING)
   set(GRLIBRE_TESTS event-frame-test png-encode-test gif-palette-test worker-runner-test
-      worker-render-test render-service-test docling-map-test)
+      worker-render-test render-service-test docling-map-test metafile-picture-test)
   add_executable(event-frame-test tests/event_frame_test.cpp src/event_frame.cpp)
   target_include_directories(event-frame-test PRIVATE src)
   target_link_libraries(event-frame-test PRIVATE Threads::Threads grlibre_flags)
@@ -232,6 +233,9 @@ if(BUILD_TESTING)
   add_executable(worker-render-test tests/worker_render_test.cpp)
   target_link_libraries(worker-render-test PRIVATE grlibre_core grlibre_flags)
 
+  add_executable(metafile-picture-test tests/metafile_picture_test.cpp)
+  target_link_libraries(metafile-picture-test PRIVATE grlibre_core grlibre_flags)
+
   add_executable(render-service-test tests/render_service_test.cpp)
   target_link_libraries(render-service-test PRIVATE grlibre_core grlibre_flags)
 
@@ -241,7 +245,7 @@ if(BUILD_TESTING)
   foreach(test_name ${GRLIBRE_TESTS})
     add_test(NAME ${test_name} COMMAND ${test_name})
   endforeach()
-  set_tests_properties(worker-render-test render-service-test PROPERTIES
+  set_tests_properties(worker-render-test render-service-test metafile-picture-test PROPERTIES
     ENVIRONMENT "GRLIBRE_WORKER=$<TARGET_FILE:grlibre-worker>;GRLIBRE_SERVER=$<TARGET_FILE:grlibre-server>"
     SKIP_RETURN_CODE 77)
 endif()

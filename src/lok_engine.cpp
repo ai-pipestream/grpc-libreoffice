@@ -30,6 +30,7 @@
 #include "event_frame.h"
 #include "fault_injection.h"
 #include "png_encode.h"
+#include "picture_prewarm.h"
 #include "uno_extract.h"
 
 namespace grlibre {
@@ -776,6 +777,7 @@ int run_render(const RenderOptions& options, int out_fd, std::string* error) {
     // must stay correct either way.
     std::vector<std::string> typed_warnings = option_warnings;
     if (ok && options.parts.wants(officev1::DOCUMENT_PART_PAGES)) {
+      render_pictures_before_painting(options.parts);
       if (!paint_pages(document, options, pages, page_styles, bgra, out_fd,
                        &output_bytes, error, &typed_warnings)) {
         delete document;
