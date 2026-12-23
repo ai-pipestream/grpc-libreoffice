@@ -1,16 +1,21 @@
 #include "text_portions.h"
 
 #include <com/sun/star/container/XEnumeration.hpp>
-#include <com/sun/star/container/XIndexAccess.hpp>
-#include <com/sun/star/container/XNamed.hpp>
+#include <com/sun/star/container/XNameAccess.hpp>
 #include <com/sun/star/lang/XServiceInfo.hpp>
 #include <com/sun/star/table/XCell.hpp>
 #include <com/sun/star/text/FilenameDisplayFormat.hpp>
+#include <com/sun/star/text/ReferenceFieldPart.hpp>
+#include <com/sun/star/text/ReferenceFieldSource.hpp>
 #include <com/sun/star/text/XBookmarksSupplier.hpp>
 #include <com/sun/star/text/XFootnote.hpp>
 #include <com/sun/star/text/XTextContent.hpp>
 #include <com/sun/star/text/XTextCursor.hpp>
+#include <com/sun/star/text/XTextFieldsSupplier.hpp>
 #include <com/sun/star/text/XTextTable.hpp>
+
+#include <algorithm>
+#include <set>
 
 #include "symbol_font.h"
 #include "uno_extract.h"
@@ -259,30 +264,92 @@ std::string stored_paragraph_text(
   return text_of_portions(paragraph, false, 0);
 }
 
+RepeatedText repeated_text(const Reference<css::text::XTextField>& field) {
+  namespace part = css::text::ReferenceFieldPart;
+  if (!field.is() || text_field_code(field) != "GetReference") return {};
+  const Reference<css::beans::XPropertySet> props(field, css::uno::UNO_QUERY_THROW);
+  sal_Int16 shown = part::TEXT;
+  sal_Int16 source = css::text::ReferenceFieldSource::REFERENCE_MARK;
+  props->getPropertyValue("ReferenceFieldPart") >>= shown;
+  props->getPropertyValue("ReferenceFieldSource") >>= source;
+  for (const sal_Int16 number : {part::PAGE, part::PAGE_DESC, part::UP_DOWN, part::NUMBER,
+                                 part::NUMBER_NO_CONTEXT, part::NUMBER_FULL_CONTEXT}) {
+    if (shown == number) return {};
+  }
+  const bool bookmark = source == css::text::ReferenceFieldSource::BOOKMARK;
+  return {true, bookmark ? text_field_target(field) : std::string()};
+}
+
+namespace {
+
+// More text than this is not read for the cross-references to it: bookmarks
+// can overlap, and each is read whole.
+constexpr int kMaxBookmarkedParagraphs = 20'000;
+
+bool holds_reference(const Reference<css::container::XEnumerationAccess>& paragraph, int depth) {
+  const Reference<css::container::XEnumeration> portions = paragraph->createEnumeration();
+  while (portions->hasMoreElements()) {
+    const Reference<css::beans::XPropertySet> props(portions->nextElement(), UNO_QUERY);
+    if (!props.is()) continue;
+    rtl::OUString type;
+    props->getPropertyValue("TextPortionType") >>= type;
+    if (type == "TextField" && repeated_text(portion_field(props)).text) return true;
+    if (!nests_portions(type)) continue;
+    if (depth >= kMaxPortionNesting) return true;
+    const auto inner = nested_portions(type, props);
+    if (inner.is() && holds_reference(inner, depth + 1)) return true;
+  }
+  return false;
+}
+
+// The names of the bookmarks whose text a cross-reference repeats.
+std::set<rtl::OUString> repeated_bookmarks(const Reference<css::uno::XInterface>& document) {
+  std::set<rtl::OUString> names;
+  const Reference<css::text::XTextFieldsSupplier> supplier(document, UNO_QUERY);
+  if (!supplier.is()) return names;
+  const Reference<css::container::XEnumeration> fields = supplier->getTextFields()->createEnumeration();
+  while (fields->hasMoreElements()) {
+    const std::string name =
+        repeated_text(Reference<css::text::XTextField>(fields->nextElement(), UNO_QUERY)).bookmark;
+    if (!name.empty()) names.insert(oustring(name));
+  }
+  return names;
+}
+
+}  // namespace
+
 std::map<std::string, BookmarkedText> bookmarked_texts(
-    const Reference<css::uno::XInterface>& document) {
+    const Reference<css::uno::XInterface>& document, const std::vector<std::u32string>& pieces) {
   std::map<std::string, BookmarkedText> texts;
-  Reference<css::text::XBookmarksSupplier> supplier(document, UNO_QUERY);
-  if (!supplier.is()) return texts;
-  Reference<css::container::XIndexAccess> bookmarks(supplier->getBookmarks(), UNO_QUERY);
-  for (sal_Int32 i = 0; bookmarks.is() && i < bookmarks->getCount(); i++) {
-    Reference<css::text::XTextContent> bookmark(bookmarks->getByIndex(i), UNO_QUERY);
-    Reference<css::container::XNamed> named(bookmark, UNO_QUERY);
-    if (!named.is()) continue;
+  const bool plain = std::ranges::all_of(pieces, [](const std::u32string& piece) {
+    return std::ranges::all_of(piece, [](char32_t c) { return c < 0x80; });
+  });
+  if (plain) return texts;
+  const std::set<rtl::OUString> names = repeated_bookmarks(document);
+  const Reference<css::text::XBookmarksSupplier> supplier(document, UNO_QUERY);
+  if (names.empty() || !supplier.is()) return texts;
+  const Reference<css::container::XNameAccess> bookmarks = supplier->getBookmarks();
+  int read = 0;
+  for (const rtl::OUString& name : names) {
+    if (!bookmarks->hasByName(name)) continue;
+    const Reference<css::text::XTextContent> bookmark(bookmarks->getByName(name), css::uno::UNO_QUERY_THROW);
     const Reference<css::text::XTextRange> anchor = bookmark->getAnchor();
     // A cursor over the bookmark lists the portions in it, cut at its ends.
-    Reference<css::container::XEnumerationAccess> covered(
+    const Reference<css::container::XEnumerationAccess> covered(
         anchor->getText()->createTextCursorByRange(anchor), UNO_QUERY);
     if (!covered.is()) continue;
     BookmarkedText text;
-    Reference<css::container::XEnumeration> paragraphs = covered->createEnumeration();
-    while (paragraphs->hasMoreElements()) {
-      Reference<css::container::XEnumerationAccess> paragraph(paragraphs->nextElement(), UNO_QUERY);
+    bool known = true;
+    const Reference<css::container::XEnumeration> paragraphs = covered->createEnumeration();
+    while (known && paragraphs->hasMoreElements()) {
+      if (++read > kMaxBookmarkedParagraphs) return texts;
+      const Reference<css::container::XEnumerationAccess> paragraph(paragraphs->nextElement(), UNO_QUERY);
       if (!paragraph.is()) continue;
+      known = !holds_reference(paragraph, 0);
       text.shown += plain_paragraph_text(paragraph);
       text.stored += stored_paragraph_text(paragraph);
     }
-    texts.emplace(utf8(named->getName()), std::move(text));
+    if (known) texts.emplace(utf8(name), std::move(text));
   }
   return texts;
 }

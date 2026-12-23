@@ -4,6 +4,7 @@
 
 #include <map>
 #include <string>
+#include <vector>
 
 #include <com/sun/star/beans/XPropertySet.hpp>
 #include <com/sun/star/container/XEnumerationAccess.hpp>
@@ -93,14 +94,27 @@ std::string plain_paragraph_text(
 std::string stored_paragraph_text(
     const css::uno::Reference<css::container::XEnumerationAccess>& paragraph);
 
-// The text of each bookmark of a document by the bookmark's name, as its
-// fonts show it and as it is stored. A cross-reference to the bookmark
-// repeats the stored text in a font of its own.
+// What a cross-reference repeats: a text of the document, in a font of its
+// own, or a number or a page, which no text of the document is behind. The
+// bookmark is empty when the text is not a bookmark's.
+struct RepeatedText {
+  bool text = false;
+  std::string bookmark;
+};
+RepeatedText repeated_text(const css::uno::Reference<css::text::XTextField>& field);
+
+// The text of the bookmarks that the document's cross-references repeat, by
+// the bookmark's name, as its fonts show it and as it is stored. A bookmark
+// with a cross-reference in it is left out, for what that one shows is not
+// known here, and so are those past the first paragraphs of very many. Empty
+// when none of the pieces to be looked for has a character that the Symbol
+// font shows: only those read otherwise in a cross-reference.
 struct BookmarkedText {
   std::string shown;
   std::string stored;
 };
 std::map<std::string, BookmarkedText> bookmarked_texts(
-    const css::uno::Reference<css::uno::XInterface>& document);
+    const css::uno::Reference<css::uno::XInterface>& document,
+    const std::vector<std::u32string>& pieces);
 
 }  // namespace grlibre

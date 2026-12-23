@@ -6231,6 +6231,8 @@ struct TextSegment {
   // A hyperlink field whose target carries a piece: it is replaced by its
   // visible text whether or not that text is covered, and the link goes.
   bool drop_link = false;
+  // How many steps of a cursor the range is long; 0 when they do not tell.
+  size_t steps = 0;
 };
 
 // Whether a hyperlink field's target or target frame carries a piece. A
@@ -6337,8 +6339,8 @@ void collect_segments(const Reference<css::container::XEnumerationAccess>& porti
           field.is() && link_field_carries_piece(field, region, walk);
       const CodePoints shown = code_points(oustring(in_its_font(stored, props)));
       TextSegment segment{range, props, true, shown, code_points(oustring(stored)), shown, false, drop_link};
-      if (field.is() && text_field_code(field) == "GetReference") {
-        const auto target = walk.bookmarks.find(text_field_target(field));
+      if (const RepeatedText repeated = repeated_text(field); repeated.text) {
+        const auto target = walk.bookmarks.find(repeated.bookmark);
         segment.unresolved = target == walk.bookmarks.end() || target->second.stored != stored;
         if (!segment.unresolved) segment.meant = code_points(oustring(target->second.shown));
       }
@@ -6408,14 +6410,20 @@ void blacken(const Reference<css::beans::XPropertySet>& props) {
   }
 }
 
+// Selects as many steps from the start of the segment.
+Reference<css::text::XTextCursor> stepped(const TextSegment& segment, size_t steps) {
+  const Reference<css::text::XTextCursor> cursor =
+      segment.range->getText()->createTextCursorByRange(segment.range->getStart());
+  step_right(cursor, steps, true);
+  return cursor;
+}
+
 // Rewrites the covered code points of one segment to glyphs. A text
 // portion of BMP characters is edited in place through a cursor, which
 // keeps the formatting of the characters it leaves alone. A field, or a
 // portion holding characters outside the BMP (where Writer's cursors step
 // by code point and the drawing text's by UTF-16 unit), is replaced whole.
-// joined says that the segment before is one of those: its range would grow
-// over glyphs put in at its end, so they go in after the first character.
-void rewrite_segment(const TextSegment& segment, const Intervals& local, bool joined,
+void rewrite_segment(const TextSegment& segment, const Intervals& local,
                      const std::string& region, RedactWalk& walk) {
   try {
     const bool bmp = std::ranges::all_of(
@@ -6425,19 +6433,21 @@ void rewrite_segment(const TextSegment& segment, const Intervals& local, bool jo
       for (auto it = local.rbegin(); it != local.rend(); ++it) {
         Reference<css::text::XTextCursor> cursor =
             text->createTextCursorByRange(segment.range->getStart());
-        const size_t kept = joined && it->first == 0 ? 1 : 0;
-        step_right(cursor, it->first + kept, false);
-        step_right(cursor, it->second - it->first - kept, true);
+        step_right(cursor, it->first, false);
+        step_right(cursor, it->second - it->first, true);
         cursor->setString(glyphs(it->second - it->first));
         blacken(Reference<css::beans::XPropertySet>(cursor, UNO_QUERY));
-        if (kept == 0) continue;
-        cursor->gotoRange(segment.range->getStart(), false);
-        step_right(cursor, 1, true);
-        cursor->setString(rtl::OUString());
       }
       return;
     }
-    segment.range->setString(from_code_points(masked(segment.stored, local)));
+    const rtl::OUString text = from_code_points(masked(segment.stored, local));
+    // The office core takes text put in at the end of a range into it, so the
+    // range can hold the glyphs of the segment after this one by now.
+    if (segment.steps > 0) {
+      stepped(segment, segment.steps)->setString(text);
+    } else {
+      segment.range->setString(text);
+    }
   } catch (const css::uno::Exception& error) {
     // The verify walk finds whatever this left behind and refuses.
     walk.warner->warn("redaction rewrite in " + region + " failed", error);
@@ -6550,6 +6560,11 @@ void redact_paragraph(const Reference<css::container::XEnumerationAccess>& parag
     if (!intervals.empty()) walk.remains_in(region);
     return;
   }
+  for (TextSegment& segment : segments) {
+    // A field is one step. Its text can change once a rewrite has begun.
+    const size_t steps = segment.field ? 1 : segment.stored.size();
+    if (stepped(segment, steps)->getString() == segment.range->getString()) segment.steps = steps;
+  }
   for (size_t s = segments.size(); s-- > 0;) {
     const size_t begin = starts[s];
     const size_t end = begin + segments[s].text.size();
@@ -6560,7 +6575,7 @@ void redact_paragraph(const Reference<css::container::XEnumerationAccess>& parag
       if (lo < hi) local.emplace_back(lo - begin, hi - begin);
     }
     if (!local.empty() || segments[s].drop_link) {
-      rewrite_segment(segments[s], local, s > 0 && segments[s - 1].field, region, walk);
+      rewrite_segment(segments[s], local, region, walk);
     }
   }
 }
@@ -7418,7 +7433,7 @@ void inspect_embedded_model(const Reference<css::frame::XModel>& inner,
   RedactWalk look{.mode = RedactWalk::Mode::kVerify,
                   .pieces = host.pieces,
                   .stored_pieces = host.stored_pieces,
-                  .bookmarks = {},
+                  .bookmarks = bookmarked_texts(inner, host.pieces),
                   .warner = host.warner,
                   .refusal = {},
                   .ole_depth = -1};
@@ -7675,7 +7690,7 @@ RedactionResult apply_redaction(const RenderOptions& options,
     RedactWalk rewrite{.mode = RedactWalk::Mode::kReplace,
                        .pieces = pieces,
                        .stored_pieces = stored_pieces,
-                       .bookmarks = bookmarked_texts(text_doc),
+                       .bookmarks = bookmarked_texts(text_doc, pieces),
                        .warner = &warner,
                        .refusal = {},
                        .ole_depth = -1};

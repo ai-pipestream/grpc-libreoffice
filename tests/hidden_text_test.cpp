@@ -45,11 +45,12 @@ std::string set_in(const std::string& font, const std::string& text) {
 }
 
 // A field that repeats the bookmark "mark", set in the font.
-std::string reference_in(const std::string& font, const std::string& text) {
+std::string reference_in(const std::string& font, const std::string& text,
+                         const std::string& name = "mark") {
   const std::string look =
       "<w:rPr><w:rFonts w:ascii=\"" + font + "\" w:hAnsi=\"" + font + "\"/></w:rPr>";
   return "<w:r>" + look + R"(<w:fldChar w:fldCharType="begin"/></w:r><w:r>)" + look +
-         R"(<w:instrText xml:space="preserve"> REF mark </w:instrText></w:r><w:r>)" + look +
+         R"(<w:instrText xml:space="preserve"> REF )" + name + " </w:instrText></w:r><w:r>" + look +
          R"(<w:fldChar w:fldCharType="separate"/></w:r>)" + set_in(font, text) + "<w:r>" + look +
          R"(<w:fldChar w:fldCharType="end"/></w:r>)";
 }
@@ -334,7 +335,8 @@ void verify_redaction_of_symbol_text() {
   // A reference to other text that is stored with the same codes stays, and
   // so does the Latin letter beside a hidden one that a reference repeats.
   auto marked = [](const std::string& name, const std::string& runs) {
-    return "<w:bookmarkStart w:id=\"1\" w:name=\"" + name + "\"/>" + runs + "<w:bookmarkEnd w:id=\"1\"/>";
+    const std::string id = name == "mark" ? "1" : "2";
+    return "<w:bookmarkStart w:id=\"" + id + "\" w:name=\"" + name + "\"/>" + runs + "<w:bookmarkEnd w:id=\"" + id + "\"/>";
   };
   expect("a reference to a text that is not hidden",
          redacted("<w:p>" + set_in("Symbol", "a") + "</w:p><w:p>" + marked("mark", words("Table a")) +
@@ -346,6 +348,24 @@ void verify_redaction_of_symbol_text() {
                       reference_in("Liberation Sans", "a as Table a") + "</w:p>",
                   0, 1),
          "|█ as Table a|█ as Table a");
+  // A reference to a text that holds a reference itself.
+  expect("a reference in the text another one repeats",
+         redacted("<w:p>" + marked("mark", words("TGF-") + set_in("Symbol", "b")) + "</w:p><w:p>" +
+                      marked("outer", words("the ") + reference_in("Liberation Sans", "TGF-b") + words(" data")) +
+                      "</w:p><w:p>" + words("two ") +
+                      reference_in("Liberation Sans", "the TGF-b data", "outer") + "</w:p>",
+                  0, 5),
+         "|█████|the █████ data|two the █████ data");
+  // The glyphs of one replaced text stay when the one before it is replaced.
+  const std::string reference = reference_in("Liberation Sans", "SECRET");
+  expect("two references side by side",
+         redacted("<w:p>" + marked("mark", plain) + "</w:p><w:p>" + words("A ") + reference + reference +
+                      words(" end") + "</w:p>",
+                  0, 6),
+         "|██████|A ████████████ end");
+  expect("a text with a character of two units before the hidden one",
+         redacted("<w:p>" + set_in("Liberation Serif", "\U0001F600a") + words("bcd") + "</w:p>", 1, 4),
+         "|\U0001F600███d");
   const std::string table =
       R"(<w:tbl><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr><w:p>)" +
       symbols + "</w:p></w:tc></w:tr></w:tbl>";
