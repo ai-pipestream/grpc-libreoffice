@@ -155,7 +155,6 @@
 #include <com/sun/star/text/XFootnote.hpp>
 #include <com/sun/star/text/XFootnotesSupplier.hpp>
 #include <com/sun/star/text/XFormField.hpp>
-#include <com/sun/star/text/FilenameDisplayFormat.hpp>
 #include <com/sun/star/text/XTextField.hpp>
 #include <com/sun/star/text/XTextFieldsSupplier.hpp>
 #include <com/sun/star/text/XPageCursor.hpp>
@@ -191,6 +190,9 @@
 #include "fault_injection.h"
 #include "gif_palette.h"
 #include "pdf_page_range.h"
+#include "symbol_font.h"
+#include "text_portions.h"
+#include "uno_text.h"
 #include "ai/pipestream/office/v1/office_service.pb.h"
 
 namespace grlibre {
@@ -210,16 +212,6 @@ long hundredth_mm_to_twips(long value) { return value * 72 / 127; }
 // with them; a crafted document can nest groups deep enough to exhaust the
 // worker's stack. Groups past this depth are reported and not descended.
 constexpr int kMaxShapeGroupDepth = 64;
-
-std::string utf8(const rtl::OUString& text) {
-  rtl::OString bytes = rtl::OUStringToOString(text, RTL_TEXTENCODING_UTF8);
-  return std::string(bytes.getStr(), static_cast<size_t>(bytes.getLength()));
-}
-
-rtl::OUString oustring(const std::string& text) {
-  return rtl::OUString(text.data(), static_cast<sal_Int32>(text.size()),
-                       RTL_TEXTENCODING_UTF8);
-}
 
 // The name a mark is reported under. The office core names the fieldmarks
 // it creates on import __Fieldmark__<n>_<random>, the random part drawn
@@ -642,9 +634,6 @@ void read_user_properties(
   }
 }
 
-std::string plain_paragraph_text(
-    const Reference<css::container::XEnumerationAccess>& paragraph);
-
 // Replaces the office core's character counts of a text document with counts
 // of the extracted text, or removes them when the text cannot be counted.
 void set_counted_characters(const Reference<css::frame::XModel>& model,
@@ -936,7 +925,8 @@ class MarkerCollector;
 void fill_runs(const Reference<css::container::XEnumerationAccess>& paragraph,
                const std::string& label,
                google::protobuf::RepeatedPtrField<officev1::TextRun>* runs,
-               int64_t* offset, MarkerCollector* marks, Warner& warner);
+               int64_t* offset, MarkerCollector* marks, Warner& warner,
+               int depth = 0);
 
 // Maps the office core's redline type name to the wire enum; unmatched
 // types stay UNSPECIFIED with the verbatim name on the wire.
@@ -1893,125 +1883,6 @@ void fill_run_char_props(const Reference<css::beans::XPropertySet>& props,
   }
 }
 
-// The last segment of a text field's programmatic service name, for example
-// "PageNumber" for com.sun.star.text.textfield.PageNumber. A field answers
-// several service names; the most specific one wins, so a document-info
-// field reports "docinfo.Title" rather than the shared base name. Empty when
-// the field does not name itself.
-namespace {
-std::string& source_name_storage() {
-  static std::string name;
-  return name;
-}
-}  // namespace
-
-// What a file-name field prints, for the upload rather than the copy the
-// worker loaded: that copy sits at <work dir>/doc.<ext>, a temp path that
-// means nothing to a reader and names the service's own filesystem. The
-// field's display format still decides between the name with and without
-// its extension; a path-only format prints nothing.
-std::string file_name_field_text(const Reference<css::beans::XPropertySet>& field) {
-  sal_Int16 format = css::text::FilenameDisplayFormat::FULL;
-  try {
-    if (field.is()) field->getPropertyValue("FileFormat") >>= format;
-  } catch (const css::uno::Exception&) {
-    // Expected probe result: the default full form applies.
-  }
-  const std::string& name = source_name_storage();
-  switch (format) {
-    case css::text::FilenameDisplayFormat::PATH:
-      return std::string();
-    case css::text::FilenameDisplayFormat::NAME: {
-      const size_t dot = name.rfind('.');
-      return dot == std::string::npos || dot == 0 ? name : name.substr(0, dot);
-    }
-    default:
-      return name;
-  }
-}
-
-std::string text_field_code(const Reference<css::text::XTextField>& field) {
-  Reference<css::lang::XServiceInfo> info(field, UNO_QUERY);
-  if (!info.is()) return std::string();
-  static const std::string kPrefix = "com.sun.star.text.textfield.";
-  std::string best;
-  for (const rtl::OUString& name : info->getSupportedServiceNames()) {
-    std::string service = utf8(name);
-    if (!service.starts_with(kPrefix)) continue;
-    std::string code = service.substr(kPrefix.size());
-    if (code.size() > best.size()) best = code;
-  }
-  return best;
-}
-
-// The name a cross-reference or reference-mark field points at (the
-// bookmark, reference mark, or sequence it resolves against); empty for
-// every other field.
-std::string text_field_target(const Reference<css::text::XTextField>& field) {
-  Reference<css::beans::XPropertySet> props(field, UNO_QUERY);
-  if (!props.is()) return std::string();
-  try {
-    rtl::OUString source;
-    props->getPropertyValue("SourceName") >>= source;
-    return utf8(source);
-  } catch (const css::beans::UnknownPropertyException&) {
-    // Expected probe result: only reference fields point at a name.
-  } catch (const css::uno::Exception&) {
-    // A field that refuses the read simply has no target to report.
-  }
-  return std::string();
-}
-
-// What one field portion prints: the rendered result, with a file-name field
-// naming the upload. Empty for a field that renders nothing. Throws when the
-// field refuses its presentation.
-std::string field_result(const Reference<css::text::XTextRange>& range,
-                         const Reference<css::text::XTextField>& field,
-                         const std::string& code) {
-  if (code == "FileName") {
-    return file_name_field_text(
-        Reference<css::beans::XPropertySet>(field, UNO_QUERY));
-  }
-  std::string resolved = utf8(range->getString());
-  if (resolved.empty() && field.is()) resolved = utf8(field->getPresentation(false));
-  return resolved;
-}
-
-// The field behind a field portion; empty when the portion exposes none.
-Reference<css::text::XTextField> portion_field(
-    const Reference<css::beans::XPropertySet>& props) {
-  Reference<css::text::XTextField> field;
-  try {
-    props->getPropertyValue("TextField") >>= field;
-  } catch (const css::beans::UnknownPropertyException&) {
-    // Expected probe result: a field portion may not expose its field.
-  }
-  return field;
-}
-
-// A paragraph's text as fill_runs emits it, without the runs.
-std::string plain_paragraph_text(
-    const Reference<css::container::XEnumerationAccess>& paragraph) {
-  std::string text;
-  const Reference<css::container::XEnumeration> portions = paragraph->createEnumeration();
-  while (portions->hasMoreElements()) {
-    const css::uno::Any element = portions->nextElement();
-    const Reference<css::text::XTextRange> range(element, UNO_QUERY);
-    const Reference<css::beans::XPropertySet> props(element, UNO_QUERY);
-    if (!range.is() || !props.is()) continue;
-    rtl::OUString type;
-    props->getPropertyValue("TextPortionType") >>= type;
-    if (type == "Text") {
-      text += utf8(range->getString());
-    } else if (type == "TextField") {
-      const Reference<css::text::XTextField> field = portion_field(props);
-      text += field_result(range, field,
-                           field.is() ? text_field_code(field) : std::string());
-    }
-  }
-  return text;
-}
-
 // Appends the rendered result of one field portion as a run tagged with the
 // field's own type. Field results are the printed page numbers, dates,
 // cross-references, caption numbers, and mail-merge values a reader sees;
@@ -2064,7 +1935,7 @@ void fill_field_run(const Reference<css::text::XTextRange>& range,
 void fill_runs(const Reference<css::container::XEnumerationAccess>& paragraph,
                const std::string& label,
                google::protobuf::RepeatedPtrField<officev1::TextRun>* runs,
-               int64_t* offset, MarkerCollector* marks, Warner& warner) {
+               int64_t* offset, MarkerCollector* marks, Warner& warner, int depth) {
   Reference<css::container::XEnumeration> portions = paragraph->createEnumeration();
   int portion_index = 0;
   while (portions->hasMoreElements()) {
@@ -2079,6 +1950,15 @@ void fill_runs(const Reference<css::container::XEnumerationAccess>& paragraph,
       if (portion_type != "Text") {
         if (portion_type == "TextField") {
           fill_field_run(range, props, label, runs, offset, marks, warner);
+          continue;
+        }
+        if (nests_portions(portion_type)) {
+          const auto inner = nested_portions(portion_type, props);
+          if (inner.is() && depth < kMaxPortionNesting) {
+            fill_runs(inner, label, runs, offset, marks, warner, depth + 1);
+          } else {
+            warner.lose(label + " has a content control whose text cannot be walked");
+          }
           continue;
         }
         if (marks != nullptr) {
@@ -2102,6 +1982,7 @@ void fill_runs(const Reference<css::container::XEnumerationAccess>& paragraph,
         run->set_char_offset(-1);
       }
       fill_run_char_props(props, run);
+      if (is_symbol_font(run->font())) run->set_text(symbol_text(run->text()));
       if (marks != nullptr) marks->on_run_text(run->text());
     } catch (const css::uno::Exception& error) {
       warner.lose(label + " portion " + std::to_string(portion_index - 1) +
@@ -3444,6 +3325,9 @@ bool emit_slide_shape(const Reference<css::drawing::XShape>& shape,
                       int32_t* image_counter, const EmitFn& emit_fn,
                       Warner& warner, int depth = 0) {
   std::string shape_type = utf8(shape->getShapeType());
+  // The marker of a comment is no shape of the slide: the comment is one of
+  // the slide's annotations and arrives as a Comment event.
+  if (shape_type.ends_with(".AnnotationShape")) return true;
   std::string label = "slide " + std::to_string(slide_index) +
                       (notes ? " notes shape " : " shape ") +
                       std::to_string(z_order);
@@ -6099,7 +5983,7 @@ constexpr sal_Unicode kRedactionGlyph = 0x2588;
 
 // Nested tables, content controls, and groups past this depth are beyond
 // the walks, so a redaction that would have to reach into them is refused.
-constexpr int kMaxRedactionNesting = kMaxShapeGroupDepth;
+constexpr int kMaxRedactionNesting = kMaxPortionNesting;
 
 using CodePoints = std::u32string;
 using Intervals = std::vector<std::pair<size_t, size_t>>;
@@ -6398,7 +6282,11 @@ void collect_segments(const Reference<css::container::XEnumerationAccess>& porti
       type = "Text";
     }
     if (type == "Text") {
-      out->push_back({range, props, false, code_points(range->getString())});
+      const std::string own = utf8(range->getString());
+      rtl::OUString font;
+      props->getPropertyValue("CharFontName") >>= font;
+      out->push_back({range, props, false,
+                      code_points(oustring(is_symbol_font(utf8(font)) ? symbol_text(own) : own))});
     } else if (type == "TextField") {
       // The same text fill_field_run puts in the annotation space.
       rtl::OUString shown = range->getString();
@@ -6417,7 +6305,7 @@ void collect_segments(const Reference<css::container::XEnumerationAccess>& porti
       const bool drop_link =
           field.is() && link_field_carries_piece(field, region, walk);
       out->push_back({range, props, true, code_points(shown), drop_link});
-    } else if (type == "ContentControl" || type == "InContentMetadata") {
+    } else if (nests_portions(type)) {
       Reference<css::uno::XInterface> nested;
       props->getPropertyValue(type) >>= nested;
       if (type == "ContentControl") {
@@ -7542,8 +7430,6 @@ std::int64_t annotation_space(const Reference<css::text::XTextDocument>& text_do
 }
 
 }  // namespace
-
-void set_source_name(const std::string& name) { source_name_storage() = name; }
 
 DocumentOptionsResult apply_document_options(
     const RenderOptions& options, std::vector<std::string>* warnings) {

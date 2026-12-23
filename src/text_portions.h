@@ -1,0 +1,61 @@
+// What the portions of a text paragraph say: its characters, what its fields
+// print, and the text the office core nests in a portion of its own.
+#pragma once
+
+#include <string>
+
+#include <com/sun/star/beans/XPropertySet.hpp>
+#include <com/sun/star/container/XEnumerationAccess.hpp>
+#include <com/sun/star/text/XTextField.hpp>
+#include <com/sun/star/text/XTextRange.hpp>
+#include <com/sun/star/uno/Reference.hxx>
+
+namespace grlibre {
+
+// Content controls nest in each other inside a paragraph, and a walk recurses
+// with them. Text past this depth is reported as lost and not read.
+constexpr int kMaxPortionNesting = 64;
+
+// The last segment of a text field's programmatic service name, for example
+// "PageNumber" for com.sun.star.text.textfield.PageNumber. A field answers
+// several service names; the most specific one wins, so a document-info
+// field reports "docinfo.Title" rather than the shared base name. Empty when
+// the field does not name itself.
+std::string text_field_code(const css::uno::Reference<css::text::XTextField>& field);
+
+// What a file-name field prints, for the upload rather than the copy the
+// worker loaded: that copy sits at <work dir>/doc.<ext>, a temp path that
+// means nothing to a reader and names the service's own filesystem. The
+// field's display format still decides between the name with and without
+// its extension; a path-only format prints nothing.
+std::string file_name_field_text(const css::uno::Reference<css::beans::XPropertySet>& field);
+
+// The name a cross-reference or reference-mark field points at (the
+// bookmark, reference mark, or sequence it resolves against); empty for
+// every other field.
+std::string text_field_target(const css::uno::Reference<css::text::XTextField>& field);
+
+// What one field portion prints: the rendered result, with a file-name field
+// naming the upload. Empty for a field that renders nothing. Throws when the
+// field refuses its presentation.
+std::string field_result(const css::uno::Reference<css::text::XTextRange>& range,
+                         const css::uno::Reference<css::text::XTextField>& field,
+                         const std::string& code);
+
+// The field behind a field portion; empty when the portion exposes none.
+css::uno::Reference<css::text::XTextField> portion_field(
+    const css::uno::Reference<css::beans::XPropertySet>& props);
+
+// Whether a portion of this type only holds other portions: a content
+// control, or an annotated stretch of text.
+bool nests_portions(const rtl::OUString& type);
+
+// The portions inside such a portion; empty when it does not give them.
+css::uno::Reference<css::container::XEnumerationAccess> nested_portions(
+    const rtl::OUString& type, const css::uno::Reference<css::beans::XPropertySet>& props);
+
+// A paragraph's text as extraction emits it, without the runs.
+std::string plain_paragraph_text(
+    const css::uno::Reference<css::container::XEnumerationAccess>& paragraph);
+
+}  // namespace grlibre

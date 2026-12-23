@@ -79,8 +79,11 @@ at STANDARD plus COMMENTS):
   in-text fieldmarks (checkbox state, dropdown entries and selection, text
   content, every stored parameter) and draw-page form controls (label,
   state, geometry); runs everywhere carry their hyperlink URL, target, and
-  name, so link spans fall out of the run offsets. Presentations emit
-  slide annotations as `Comment` events with slide-local positions.
+  name, so link spans fall out of the run offsets. Text in a content control
+  is text of its paragraph, and text in the Symbol font arrives as the
+  characters the font shows. Presentations emit
+  slide annotations as `Comment` events with slide-local positions; the
+  marker of a comment is no shape and is not painted on the slide's image.
   Drawing documents emit `DrawingShape` events (shape type, name,
   position and size in twips, rotation, group nesting, text runs) in
   page-then-paint order, plus `EmbeddedImage` events for image shapes.
