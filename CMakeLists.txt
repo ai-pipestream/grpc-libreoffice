@@ -176,6 +176,11 @@ add_executable(grlibre-worker
   src/lok_engine.cpp
   src/picture_prewarm.cpp
   src/uno_extract.cpp
+  src/symbol_font.cpp
+  src/redaction_text.cpp
+  src/shown_font.cpp
+  src/symbol_repeats.cpp
+  src/text_portions.cpp
   src/writer_characters.cpp
   src/png_encode.cpp
   src/gif_palette.cpp
@@ -191,7 +196,8 @@ target_include_directories(grlibre-worker PRIVATE
   third_party/stb
   ${GRLIBRE_ZLIB_INCLUDE_DIRS})
 # The UNO binary interface contract for gcc-family toolchains on Linux.
-set_source_files_properties(src/uno_extract.cpp src/writer_characters.cpp PROPERTIES
+set_source_files_properties(src/uno_extract.cpp src/text_portions.cpp
+  src/redaction_text.cpp src/shown_font.cpp src/symbol_repeats.cpp src/writer_characters.cpp PROPERTIES
   COMPILE_DEFINITIONS "LINUX;UNX;CPPU_ENV=gcc3")
 target_link_directories(grlibre-worker PRIVATE "${GRLIBRE_LO_SDK_DIR}/lib")
 target_link_libraries(grlibre-worker PRIVATE office_proto zlibstatic webp
@@ -213,7 +219,8 @@ endif()
 
 if(BUILD_TESTING)
   set(GRLIBRE_TESTS event-frame-test png-encode-test gif-palette-test worker-runner-test
-      worker-render-test render-service-test docling-map-test metafile-picture-test)
+      worker-render-test render-service-test docling-map-test metafile-picture-test
+      hidden-text-test symbol-font-test)
   add_executable(event-frame-test tests/event_frame_test.cpp src/event_frame.cpp)
   target_include_directories(event-frame-test PRIVATE src)
   target_link_libraries(event-frame-test PRIVATE Threads::Threads grlibre_flags)
@@ -236,6 +243,13 @@ if(BUILD_TESTING)
   add_executable(metafile-picture-test tests/metafile_picture_test.cpp)
   target_link_libraries(metafile-picture-test PRIVATE grlibre_core grlibre_flags)
 
+  add_executable(hidden-text-test tests/hidden_text_test.cpp)
+  target_link_libraries(hidden-text-test PRIVATE grlibre_core grlibre_flags)
+
+  add_executable(symbol-font-test tests/symbol_font_test.cpp src/symbol_font.cpp)
+  target_include_directories(symbol-font-test PRIVATE src)
+  target_link_libraries(symbol-font-test PRIVATE grlibre_flags)
+
   add_executable(render-service-test tests/render_service_test.cpp)
   target_link_libraries(render-service-test PRIVATE grlibre_core grlibre_flags)
 
@@ -245,7 +259,7 @@ if(BUILD_TESTING)
   foreach(test_name ${GRLIBRE_TESTS})
     add_test(NAME ${test_name} COMMAND ${test_name})
   endforeach()
-  set_tests_properties(worker-render-test render-service-test metafile-picture-test PROPERTIES
+  set_tests_properties(worker-render-test render-service-test metafile-picture-test hidden-text-test PROPERTIES
     ENVIRONMENT "GRLIBRE_WORKER=$<TARGET_FILE:grlibre-worker>;GRLIBRE_SERVER=$<TARGET_FILE:grlibre-server>"
     SKIP_RETURN_CODE 77)
 endif()

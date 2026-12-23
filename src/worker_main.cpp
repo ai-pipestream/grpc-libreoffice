@@ -105,6 +105,11 @@ bool on_tmpfs(const std::string& path) {
 // whether a page reuses a thumbnail-scale drawing depends on timing, and the
 // same deck renders with sub-pixel differences from run to run. Nothing
 // reads the thumbnails.
+// The markers of comments ("AL 1" in a box, where a comment is anchored) are
+// not painted on slides: they are the editor's, not the slide's, and the
+// comments are typed events. This setting is what the core asks before it
+// draws one; hiding the marker's shape does not stop it. A drawing's comments
+// are no events, so its pages keep their markers.
 constexpr char kProfileSeed[] =
     R"(<?xml version="1.0" encoding="UTF-8"?>
 <oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
@@ -113,6 +118,7 @@ constexpr char kProfileSeed[] =
 <item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item>
 <item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="BlockUntrustedRefererLinks" oor:op="fuse"><value>true</value></prop></item>
 <item oor:path="/org.openoffice.Office.Common/Cache/GraphicManager"><prop oor:name="GraphicSwappingEnabled" oor:op="fuse"><value>false</value></prop></item>
+<item oor:path="/org.openoffice.Office.Impress/Misc"><prop oor:name="ShowComments" oor:op="fuse"><value>false</value></prop></item>
 <item oor:path="/org.openoffice.Office.Impress/MultiPaneGUI/SlideSorterBar/Visible"><prop oor:name="ImpressView" oor:op="fuse"><value>false</value></prop></item>
 <item oor:path="/org.openoffice.Office.Impress/MultiPaneGUI/SlideSorterBar/Visible"><prop oor:name="NotesView" oor:op="fuse"><value>false</value></prop></item>
 </oor:items>
