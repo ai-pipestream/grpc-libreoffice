@@ -1926,14 +1926,11 @@ void fill_field_run(const Reference<css::text::XTextRange>& range,
   if (marks != nullptr) marks->on_run_text(run->text());
 }
 
-// Appends one run per uniformly formatted text portion. When offset is null
-// the runs are outside the body flow and carry char_offset -1; otherwise
-// *offset is the running position in the annotation text space and advances
-// by each run's length. Field portions contribute their rendered result as
-// a tagged run, so the annotation space and the extracted text both hold
-// what the page shows. marks, when non-null, observes the remaining non-Text
-// portions (comment, bookmark, tracked-change, and form-field boundaries)
-// and the walked run text.
+// Appends one run per uniformly formatted text portion. When offset is null the
+// runs are outside the body flow and carry char_offset -1; otherwise *offset is
+// the position in the annotation text space and advances by each run's length.
+// A field gives its result as a tagged run. marks, when non-null, observes the
+// other portions and the walked run text.
 void fill_runs(const Reference<css::container::XEnumerationAccess>& paragraph,
                const std::string& label,
                google::protobuf::RepeatedPtrField<officev1::TextRun>* runs,
@@ -1959,7 +1956,10 @@ void fill_runs(const Reference<css::container::XEnumerationAccess>& paragraph,
           const auto inner = nested_portions(portion_type, props);
           beside_nested = true;
           if (inner.is() && depth < kMaxPortionNesting) {
+            const int before = runs->size();
             fill_runs(inner, label, runs, offset, marks, warner, depth + 1);
+            const std::optional<bool> checked = checkbox_state(portion_type, props);
+            for (int i = before; checked && i < runs->size(); i++) runs->Mutable(i)->set_checked(*checked);
           } else {
             warner.lose(label + " has a content control whose text cannot be walked");
           }

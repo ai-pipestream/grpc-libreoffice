@@ -48,6 +48,9 @@ void verify_content_controls_are_read() {
   const std::string box =
       R"(<w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val="1"/></w14:checkbox></w:sdtPr><w:sdtContent>)" +
       words("☒") + "</w:sdtContent></w:sdt>";
+  const std::string empty_box =
+      R"(<w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val="0"/></w14:checkbox></w:sdtPr><w:sdtContent>)" +
+      words("☐") + "</w:sdtContent></w:sdt>";
   const std::string link =
       R"(<w:hyperlink w:anchor="top">)" + words("link") + "</w:hyperlink>";
   const auto events = events_of(
@@ -56,6 +59,7 @@ void verify_content_controls_are_read() {
                     "</w:p><w:p>" + box + words(" done") + "</w:p><w:p>" +
                     control(words("outer ") + control(words("inner"))) + words(" end") +
                     "</w:p><w:p>" + control(link) + words(" after") +
+                    "</w:p><w:p>" + empty_box + words(" open") +
                     "</w:p><w:tbl><w:tblGrid><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"3000\"/>"
                     "</w:tblGrid><w:tr><w:tc><w:p>" +
                     words("a") + "</w:p></w:tc><w:tc><w:p>" + control(words("filled in")) +
@@ -67,6 +71,12 @@ void verify_content_controls_are_read() {
           "a content control's text is read, got: " + run_text(paragraphs[0]));
   require(run_text(paragraphs[1]) == "☒ done",
           "a checkbox's mark is read, got: " + run_text(paragraphs[1]));
+  const auto& ticked = paragraphs[1].runs();
+  require(ticked[0].text() == "☒" && ticked[0].has_checked() && ticked[0].checked() && !ticked[1].has_checked(),
+          "the mark of a checkbox says that it is checked, and the text beside it does not");
+  require(paragraphs[4].runs_size() == 2 && paragraphs[4].runs(0).has_checked() && !paragraphs[4].runs(0).checked(),
+          "the mark of an empty checkbox says so");
+  require(!paragraphs[0].runs(1).has_checked(), "the text of another control is no checkbox");
   require(run_text(paragraphs[2]) == "outer inner end",
           "a control inside a control is read, got: " + run_text(paragraphs[2]));
   require(run_text(paragraphs[3]) == "link after",

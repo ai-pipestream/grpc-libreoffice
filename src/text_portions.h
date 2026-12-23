@@ -3,6 +3,7 @@
 #pragma once
 
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -80,6 +81,11 @@ css::uno::Reference<css::text::XTextField> portion_field(
 // Whether a portion of this type only holds other portions: a content
 // control, or an annotated stretch of text.
 bool nests_portions(const rtl::OUString& type);
+
+// Whether the checkbox that a portion is stands checked; nothing for any other
+// portion.
+std::optional<bool> checkbox_state(const rtl::OUString& type,
+                                   const css::uno::Reference<css::beans::XPropertySet>& props);
 
 // The portions inside such a portion; empty when it does not give them.
 css::uno::Reference<css::container::XEnumerationAccess> nested_portions(

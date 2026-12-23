@@ -754,12 +754,12 @@ message TextRun {
   bool small_caps = 19;
   // True when the run is overlined.
   bool overline = 20;
-  // The run's named character style, for example "Emphasis"; empty when the
-  // run uses the paragraph's own character formatting.
+  // The run's named character style, for example "Emphasis"; empty for none.
   string char_style = 21;
-  // Highlight (character background) color as 0xRRGGBB; -1 when the run has
-  // no highlight, which is the office core's own transparent value.
+  // Highlight (character background) color as 0xRRGGBB; -1 for none.
   int32 highlight_rgb = 22;
+  // Set on the mark of a checkbox control ("☒"): whether it is checked.
+  optional bool checked = 23;
 }
 
 // ExtractionGap marks a typed event whose extraction the office core cut

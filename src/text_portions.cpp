@@ -126,6 +126,17 @@ bool nests_portions(const rtl::OUString& type) {
   return type == "ContentControl" || type == "InContentMetadata";
 }
 
+std::optional<bool> checkbox_state(const rtl::OUString& type, const Reference<css::beans::XPropertySet>& props) {
+  if (type != "ContentControl") return std::nullopt;
+  Reference<css::beans::XPropertySet> control;
+  props->getPropertyValue(type) >>= control;
+  bool checkbox = false;
+  bool checked = false;
+  if (!control.is() || !(control->getPropertyValue("Checkbox") >>= checkbox) || !checkbox) return std::nullopt;
+  control->getPropertyValue("Checked") >>= checked;
+  return checked;
+}
+
 Reference<css::container::XEnumerationAccess> nested_portions(
     const rtl::OUString& type, const Reference<css::beans::XPropertySet>& props) {
   Reference<css::uno::XInterface> nested;
