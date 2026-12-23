@@ -6015,6 +6015,7 @@ struct RedactWalk {
   std::map<std::string, BookmarkedText> bookmarks;
   // The document's character styles, by name.
   Reference<css::container::XNameAccess> character_styles;
+  Reference<css::uno::XInterface> document;
   Warner* warner = nullptr;
   // The first refusal; every walk unwinds once it is set. It names the
   // region, never the text found there.
@@ -6043,15 +6044,6 @@ Intervals covered_in(const rtl::OUString& value, const RedactWalk& walk, bool in
   Intervals found = covered_by_either(code_points(oustring(symbol_text(utf8(value)))), stored, walk.pieces);
   found.append_range(covered_intervals(stored, walk.stored_pieces));
   return merged(std::move(found));
-}
-
-// Whether a character style shows its text in the Symbol font. One that the
-// document does not have counts as if it did: its text could be read.
-bool symbol_style(const rtl::OUString& name, const RedactWalk& walk) {
-  if (name.isEmpty()) return false;
-  if (!walk.character_styles.is() || !walk.character_styles->hasByName(name)) return true;
-  return in_symbol_font(Reference<css::beans::XPropertySet>(
-      walk.character_styles->getByName(name), UNO_QUERY));
 }
 
 // Rewrites (or checks) one string; returns the rewritten value, or
@@ -6294,6 +6286,10 @@ void collect_segments(const Reference<css::container::XEnumerationAccess>& porti
         const auto target = walk.bookmarks.find(repeated.bookmark);
         segment.unresolved = target == walk.bookmarks.end() || target->second.stored != stored;
         if (!segment.unresolved) segment.meant = code_points(oustring(target->second.shown));
+      } else if (repeated.number && !covered_in(oustring(stored), walk, true).empty() &&
+                 number_from_symbol_font(field, walk.document, walk.character_styles)) {
+        segment.unresolved = true;
+        segment.meant = code_points(oustring(symbol_text(stored)));
       }
       out->push_back(std::move(segment));
     } else if (nests_portions(type)) {
@@ -6313,15 +6309,18 @@ void collect_segments(const Reference<css::container::XEnumerationAccess>& porti
     } else if (type == "Ruby") {
       rtl::OUString style;
       props->getPropertyValue("RubyCharStyleName") >>= style;
-      redact_property(props, "RubyText", region + " (ruby text)", walk, symbol_style(style, walk));
+      redact_property(props, "RubyText", region + " (ruby text)", walk,
+                      style_in_symbol_font(walk.character_styles, style));
     } else if (type == "DocumentIndexMark") {
       Reference<css::beans::XPropertySet> mark;
       props->getPropertyValue("DocumentIndexMark") >>= mark;
       for (const char* name : {"AlternativeText", "PrimaryKey", "SecondaryKey"}) {
         redact_property(mark, name, region + " (an index entry)", walk);
       }
-    } else if (!covered_in(range->getString(), walk, in_symbol_font(props)).empty()) {
-      walk.remains_in(region + " (a " + utf8(type) + " portion)");
+    } else if (const rtl::OUString text = range->getString(); !text.isEmpty()) {
+      const bool in_symbol =
+          type == "Footnote" ? note_mark_in_symbol_font(props, walk.document, walk.character_styles) : in_symbol_font(props);
+      if (!covered_in(text, walk, in_symbol).empty()) walk.remains_in(region + " (a " + utf8(type) + " portion)");
     }
   }
 }
@@ -6409,7 +6408,7 @@ void rewrite_segment(const TextSegment& segment, const Intervals& local,
 // the number like any text. Returns whether a level was rewritten; the
 // office core hands most rule sets out as copies, so the caller then sets
 // the rules back where they came from. in_symbol tells whether the paragraph
-// shows its label in the Symbol font; a level's own style can do so as well.
+// shows its label in the Symbol font, unless the level's own style has a font.
 bool redact_numbering_levels(const Reference<css::container::XIndexReplace>& rules,
                              const std::string& region, RedactWalk& walk, bool in_symbol = false) {
   bool changed = false;
@@ -6417,11 +6416,7 @@ bool redact_numbering_levels(const Reference<css::container::XIndexReplace>& rul
     if (walk.refused()) return changed;
     css::uno::Sequence<css::beans::PropertyValue> entries;
     if (!(rules->getByIndex(level) >>= entries)) continue;
-    bool level_in_symbol = in_symbol;
-    for (const css::beans::PropertyValue& entry : entries) {
-      rtl::OUString style;
-      if (entry.Name == "CharStyleName" && (entry.Value >>= style)) level_in_symbol |= symbol_style(style, walk);
-    }
+    const bool level_in_symbol = level_in_symbol_font(entries, in_symbol, walk.character_styles);
     std::vector<css::beans::PropertyValue> rewritten;
     for (const css::beans::PropertyValue& entry : entries) {
       if (entry.Name != "Prefix" && entry.Name != "Suffix"
@@ -7129,8 +7124,9 @@ void check_chart_sequence(const Reference<css::chart2::data::XDataSequence>& dat
 // The text a data series or data point adds to its data labels: custom
 // label fields and the label separator.
 void check_chart_points(const Reference<css::beans::XPropertySet>& props,
-                        const std::string& region, RedactWalk& look, bool in_symbol) {
+                        const std::string& region, RedactWalk& look) {
   if (!props.is() || look.refused()) return;
+  const bool in_symbol = in_symbol_font(props);
   redact_property(props, "LabelSeparator", region + " (a data label)", look, in_symbol);
   Reference<css::beans::XPropertySetInfo> info = props->getPropertySetInfo();
   if (!info.is() || !info->hasPropertyByName("CustomLabelFields")) return;
@@ -7153,9 +7149,7 @@ void inspect_chart(const Reference<css::chart2::XChartDocument>& chart,
                    RedactWalk& look) {
   check_chart_title(Reference<css::chart2::XTitled>(chart, UNO_QUERY),
                     "the chart title", look);
-  // An axis, the legend and the data labels draw the same names and values,
-  // each in its own font.
-  const bool in_symbol = chart_uses_symbol_font(chart);
+  const ChartSymbolTexts in_symbol = chart_symbol_texts(chart);
   Reference<css::chart2::XDiagram> diagram = chart->getFirstDiagram();
   if (diagram.is()) {
     check_chart_title(Reference<css::chart2::XTitled>(diagram, UNO_QUERY),
@@ -7176,9 +7170,9 @@ void inspect_chart(const Reference<css::chart2::XChartDocument>& chart,
           css::chart2::ScaleData scale = axis->getScaleData();
           if (scale.Categories.is()) {
             check_chart_sequence(scale.Categories->getLabel(),
-                                 "a chart category label", look, in_symbol);
+                                 "a chart category label", look, in_symbol.categories);
             check_chart_sequence(scale.Categories->getValues(),
-                                 "a chart category", look, in_symbol);
+                                 "a chart category", look, in_symbol.categories);
           }
         }
       }
@@ -7191,14 +7185,14 @@ void inspect_chart(const Reference<css::chart2::XChartDocument>& chart,
              container->getDataSeries()) {
           if (!series.is() || look.refused()) continue;
           Reference<css::beans::XPropertySet> series_props(series, UNO_QUERY);
-          check_chart_points(series_props, "a chart series", look, in_symbol);
+          check_chart_points(series_props, "a chart series", look);
           css::uno::Sequence<sal_Int32> points;
           if (series_props.is()) {
             series_props->getPropertyValue("AttributedDataPoints") >>= points;
           }
           for (sal_Int32 point : points) {
             check_chart_points(series->getDataPointByIndex(point),
-                               "a chart data point", look, in_symbol);
+                               "a chart data point", look);
           }
           Reference<css::chart2::data::XDataSource> source(series, UNO_QUERY);
           if (source.is()) {
@@ -7206,8 +7200,8 @@ void inspect_chart(const Reference<css::chart2::XChartDocument>& chart,
                  source->getDataSequences()) {
               if (!labeled.is()) continue;
               check_chart_sequence(labeled->getLabel(), "a chart series name",
-                                   look, in_symbol);
-              check_chart_sequence(labeled->getValues(), "a chart value", look, in_symbol);
+                                   look, in_symbol.series_names);
+              check_chart_sequence(labeled->getValues(), "a chart value", look, in_symbol.values);
             }
           }
           Reference<css::chart2::XRegressionCurveContainer> curves(series,
@@ -7217,7 +7211,7 @@ void inspect_chart(const Reference<css::chart2::XChartDocument>& chart,
                curves->getRegressionCurves()) {
             if (!curve.is()) continue;
             redact_property(Reference<css::beans::XPropertySet>(curve, UNO_QUERY),
-                            "CurveName", "a chart trend line", look, in_symbol);
+                            "CurveName", "a chart trend line", look, in_symbol.trend_lines);
           }
         }
       }
@@ -7227,11 +7221,12 @@ void inspect_chart(const Reference<css::chart2::XChartDocument>& chart,
   Reference<css::chart::XComplexDescriptionAccess> data(chart->getDataProvider(),
                                                         UNO_QUERY);
   if (data.is()) {
-    for (const auto& labels : {data->getComplexRowDescriptions(),
-                               data->getComplexColumnDescriptions()}) {
+    for (const auto& [labels, shown_in_symbol] :
+         {std::pair{data->getComplexRowDescriptions(), in_symbol.categories},
+          std::pair{data->getComplexColumnDescriptions(), in_symbol.series_names}}) {
       for (const css::uno::Sequence<rtl::OUString>& label : labels) {
         for (const rtl::OUString& part : label) {
-          redact_value(part, "the chart's data table", look, in_symbol);
+          redact_value(part, "the chart's data table", look, shown_in_symbol);
         }
       }
     }
@@ -7399,6 +7394,7 @@ void inspect_embedded_model(const Reference<css::frame::XModel>& inner,
                   .stored_pieces = host.stored_pieces,
                   .bookmarks = bookmarked_texts(inner, host.pieces, host.stored_pieces),
                   .character_styles = character_styles(inner),
+                  .document = inner,
                   .warner = host.warner,
                   .refusal = {},
                   .ole_depth = -1};
@@ -7657,6 +7653,7 @@ RedactionResult apply_redaction(const RenderOptions& options,
                        .stored_pieces = stored_pieces,
                        .bookmarks = bookmarked_texts(text_doc, pieces, stored_pieces),
                        .character_styles = character_styles(text_doc),
+                       .document = text_doc,
                        .warner = &warner,
                        .refusal = {},
                        .ole_depth = -1};
@@ -7670,6 +7667,7 @@ RedactionResult apply_redaction(const RenderOptions& options,
                       .stored_pieces = stored_pieces,
                       .bookmarks = std::move(rewrite.bookmarks),
                       .character_styles = rewrite.character_styles,
+                      .document = text_doc,
                       .warner = &warner,
                       .refusal = {},
                       .ole_depth = -1};

@@ -20,7 +20,7 @@ namespace officev1 = ai::pipestream::office::v1;
 
 // A Word document around the given body markup.
 std::string word_document(const std::string& body, const std::string& numbering = "",
-                          const std::string& notes = "") {
+                          const std::string& notes = "", const std::string& styles = "") {
   const std::string schema = "http://schemas.openxmlformats.org/";
   const std::string type = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
   const std::string head = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
@@ -30,7 +30,7 @@ std::string word_document(const std::string& body, const std::string& numbering 
       {"[Content_Types].xml",
        R"(<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/numbering.xml" ContentType=")" +
            type + "numbering+xml\"/><Override PartName=\"/word/footnotes.xml\" ContentType=\"" + type +
-           "footnotes+xml\"/></Types>"},
+           "footnotes+xml\"/><Override PartName=\"/word/styles.xml\" ContentType=\"" + type + "styles+xml\"/></Types>"},
       {"_rels/.rels",
        R"(<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>)"},
       {"word/document.xml",
@@ -39,9 +39,11 @@ std::string word_document(const std::string& body, const std::string& numbering 
       {"word/_rels/document.xml.rels",
        head + "<Relationships xmlns=\"" + schema + "package/2006/relationships\"><Relationship Id=\"rId1\" " +
            relation + "numbering\" Target=\"numbering.xml\"/><Relationship Id=\"rId2\" " + relation +
-           "footnotes\" Target=\"footnotes.xml\"/></Relationships>"},
+           "footnotes\" Target=\"footnotes.xml\"/><Relationship Id=\"rId3\" " + relation +
+           "styles\" Target=\"styles.xml\"/></Relationships>"},
       {"word/numbering.xml", head + "<w:numbering" + words_of + numbering + "</w:numbering>"},
       {"word/footnotes.xml", head + "<w:footnotes" + words_of + notes + "</w:footnotes>"},
+      {"word/styles.xml", head + "<w:styles" + words_of + styles + "</w:styles>"},
   });
 }
 
@@ -60,11 +62,11 @@ std::string set_in(const std::string& font, const std::string& text) {
 
 // A field that repeats the bookmark "mark", set in the font.
 std::string reference_in(const std::string& font, const std::string& text,
-                         const std::string& name = "mark") {
+                         const std::string& name = "mark", const std::string& part = "") {
   const std::string look =
       "<w:rPr><w:rFonts w:ascii=\"" + font + "\" w:hAnsi=\"" + font + "\"/></w:rPr>";
   return "<w:r>" + look + R"(<w:fldChar w:fldCharType="begin"/></w:r><w:r>)" + look +
-         R"(<w:instrText xml:space="preserve"> REF )" + name + " </w:instrText></w:r><w:r>" + look +
+         R"(<w:instrText xml:space="preserve"> REF )" + name + part + " </w:instrText></w:r><w:r>" + look +
          R"(<w:fldChar w:fldCharType="separate"/></w:r>)" + set_in(font, text) + "<w:r>" + look +
          R"(<w:fldChar w:fldCharType="end"/></w:r>)";
 }
@@ -422,34 +424,39 @@ constexpr const char* kSymbolLook = R"(<w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi
 
 // A numbered paragraph whose label starts with the letters. The look is that
 // of the label in its list, the mark's that of the paragraph's end mark.
-std::string numbered_document(const std::string& letters, const std::string& look, const std::string& mark) {
+std::string numbered_document(const std::string& letters, const std::string& look, const std::string& mark,
+                              const std::string& after = "") {
   return word_document(
       "<w:p>" + set_in("Symbol", "abg") + "</w:p><w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr>" +
-          mark + "</w:pPr>" + words("item") + "</w:p>",
+          mark + "</w:pPr><w:bookmarkStart w:id=\"1\" w:name=\"mark\"/>" + words("item") + "<w:bookmarkEnd w:id=\"1\"/></w:p>" + after,
       R"(<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val=")" +
           letters + "%1)" + R"("/><w:lvlJc w:val="left"/>)" + look +
           R"(</w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>)");
 }
 
 // An OpenDocument text that starts with "abg" in the Symbol font. The style T
-// is that font for characters, and P for paragraphs.
-std::string symbol_text_document(const std::string& rest) {
-  return R"(<?xml version="1.0" encoding="UTF-8"?>
-<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:form="urn:oasis:names:tc:opendocument:xmlns:form:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:chart="urn:oasis:names:tc:opendocument:xmlns:chart:1.0" office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text"><office:automatic-styles><style:style style:name="T" style:family="text"><style:text-properties fo:font-family="Symbol"/></style:style><style:style style:name="P" style:family="paragraph"><style:text-properties style:font-name="Symbol" fo:font-family="Symbol" fo:font-size="12pt"/></style:style></office:automatic-styles><office:body><office:text>)" +
+// is that font for characters, S too but by name, and P for paragraphs. The
+// office core reads the settings of the styles only with a master page.
+std::string symbol_text_document(const std::string& rest, const std::string& settings = "") {
+  return std::string(R"(<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:form="urn:oasis:names:tc:opendocument:xmlns:form:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:chart="urn:oasis:names:tc:opendocument:xmlns:chart:1.0" office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text"><office:styles><style:style style:name="S" style:family="text"><style:text-properties fo:font-family="Symbol"/></style:style>)") +
+         settings + R"(</office:styles><office:automatic-styles><style:page-layout style:name="L"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29cm"/></style:page-layout><style:style style:name="T" style:family="text"><style:text-properties fo:font-family="Symbol"/></style:style><style:style style:name="P" style:family="paragraph"><style:text-properties style:font-name="Symbol" fo:font-family="Symbol" fo:font-size="12pt"/></style:style></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="L"/></office:master-styles><office:body><office:text>)" +
          rest + "</office:text></office:body></office:document>";
 }
 
 constexpr const char* kSymbolWords = R"(<text:p><text:span text:style-name="T">abg</text:span></text:p>)";
 
 std::string charted_document(const std::string& title_style, const std::string& axis_style, const std::string& title,
-                             const std::string& category) {
+                             const std::string& category, const std::string& series = "S",
+                             const std::string& legend_style = "plain") {
   return symbol_text_document(
       std::string(kSymbolWords) +
-      R"(<text:p><draw:frame text:anchor-type="as-char" svg:width="9cm" svg:height="5cm"><draw:object><office:document office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.chart"><office:automatic-styles><style:style style:name="symbol" style:family="chart"><style:text-properties style:font-name="Symbol" fo:font-family="Symbol" fo:font-size="12pt"/></style:style><style:style style:name="plain" style:family="chart"/></office:automatic-styles><office:body><office:chart><chart:chart svg:width="9cm" svg:height="5cm" chart:class="chart:bar" chart:style-name="plain"><chart:title chart:style-name=")" +
+      R"(<text:p><draw:frame text:anchor-type="as-char" svg:width="9cm" svg:height="5cm"><draw:object><office:document office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.chart"><office:automatic-styles><style:style style:name="symbol" style:family="chart"><style:chart-properties chart:display-label="true"/><style:text-properties style:font-name="Symbol" fo:font-family="Symbol" fo:font-size="12pt"/></style:style><style:style style:name="plain" style:family="chart"><style:chart-properties chart:display-label="true"/></style:style></office:automatic-styles><office:body><office:chart><chart:chart svg:width="9cm" svg:height="5cm" chart:class="chart:bar" chart:style-name="plain"><chart:title chart:style-name=")" +
       title_style + "\"><text:p>" + title +
-      R"(</text:p></chart:title><chart:plot-area><chart:axis chart:dimension="x" chart:name="primary-x" chart:style-name=")" +
+      R"(</text:p></chart:title><chart:legend chart:legend-position="end" chart:style-name=")" + legend_style +
+      R"("/><chart:plot-area><chart:axis chart:dimension="x" chart:name="primary-x" chart:style-name=")" +
       axis_style +
-      R"("><chart:categories table:cell-range-address="local-table.A2:.A2"/></chart:axis><chart:axis chart:dimension="y" chart:name="primary-y"/><chart:series chart:values-cell-range-address="local-table.B2:.B2" chart:class="chart:bar"/></chart:plot-area><table:table table:name="local-table"><table:table-header-columns><table:table-column/></table:table-header-columns><table:table-columns><table:table-column/></table:table-columns><table:table-header-rows><table:table-row><table:table-cell><text:p/></table:table-cell><table:table-cell office:value-type="string"><text:p>S</text:p></table:table-cell></table:table-row></table:table-header-rows><table:table-rows><table:table-row><table:table-cell office:value-type="string"><text:p>)" +
+      R"("><chart:categories table:cell-range-address="local-table.A2:.A2"/></chart:axis><chart:axis chart:dimension="y" chart:name="primary-y"/><chart:series chart:values-cell-range-address="local-table.B2:.B2" chart:label-cell-address="local-table.B1" chart:class="chart:bar"/></chart:plot-area><table:table table:name="local-table"><table:table-header-columns><table:table-column/></table:table-header-columns><table:table-columns><table:table-column/></table:table-columns><table:table-header-rows><table:table-row><table:table-cell><text:p/></table:table-cell><table:table-cell office:value-type="string"><text:p>)" + series + R"(</text:p></table:table-cell></table:table-row></table:table-header-rows><table:table-rows><table:table-row><table:table-cell office:value-type="string"><text:p>)" +
       category +
       R"(</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="1"><text:p>1</text:p></table:table-cell></table:table-row></table:table-rows></table:table></chart:chart></office:chart></office:body></office:document></draw:object></draw:frame></text:p>)");
 }
@@ -498,9 +505,47 @@ void verify_redaction_of_symbol_text_beside_the_text() {
                              R"(<w:footnoteReference w:customMarkFollows="1" w:id="2"/><w:t>abg</w:t></w:r></w:p>)",
                          "", note);
   };
+  // One mark in the Symbol font is no reason to hide a label whose list has a
+  // font of its own.
+  stays("a list label with a font of its own", "docx",
+        numbered_document("abg", R"(<w:rPr><w:rFonts w:ascii="Liberation Sans" w:hAnsi="Liberation Sans"/></w:rPr>)", kSymbolLook));
+
+  // A reference to a list item prints its label. Hidden in the body, in the
+  // label and in the reference.
+  auto referred = [](const std::string& look, const std::string& part) {
+    return numbered_document("abg", look, "", "<w:p>" + words("see ") + reference_in("Liberation Sans", "abg1)", "mark", part) + "</w:p>");
+  };
+  auto see = [](const std::string& document) {
+    officev1::StreamOptions options;
+    options.add_redact_spans()->set_char_end(3);
+    return run_text(paragraphs_of(events_of("docx", document, "all-but-pages", options)).back());
+  };
+  for (const char* part : {" \\r", " \\n", " \\w"}) {
+    const std::string found = see(referred(kSymbolLook, part));
+    require(found == "see ███1)", "a reference to a label in the Symbol font is hidden, got: " + found);
+    const std::string other = see(referred("", part));
+    require(other == "see abg1)", "a reference to a label in another font stays, got: " + other);
+  }
+
   // The mark of a note cannot be rewritten in place.
   require(hide("docx", noted(kSymbolLook)).refused, "a note's mark in the Symbol font is found");
   stays("a note's mark", "docx", noted(""));
+  // Its style can have the font too, here or at the note.
+  auto styled = [&note](const std::string& look) {
+    return word_document("<w:p>" + set_in("Symbol", "abg") + "</w:p><w:p>" + words("text") +
+                             R"(<w:r><w:rPr><w:rStyle w:val="FR"/></w:rPr><w:footnoteReference w:customMarkFollows="1" w:id="2"/><w:t>abg</w:t></w:r></w:p>)",
+                         "", note, R"(<w:style w:type="character" w:styleId="FR"><w:name w:val="footnote reference"/>)" + look + "</w:style>");
+  };
+  require(hide("docx", styled(kSymbolLook)).refused, "a note's mark in a style of the Symbol font is found");
+  stays("a note's mark in a style", "docx", styled(""));
+  auto cited = [](const std::string& styles) {
+    return symbol_text_document(std::string(kSymbolWords) +
+        R"(<text:p>text<text:note text:note-class="footnote"><text:note-citation text:label="abg">abg</text:note-citation><text:note-body><text:p>below</text:p></text:note-body></text:note></text:p>)",
+        "<text:notes-configuration text:note-class=\"footnote\"" + styles + "/>");
+  };
+  require(hide("fodt", cited(" text:citation-body-style-name=\"S\"")).refused, "a mark in the text in the Symbol font is found");
+  require(hide("fodt", cited(" text:citation-style-name=\"S\"")).refused, "a mark at the note in the Symbol font is found");
+  stays("a note's label", "fodt", cited(""));
 
   auto ruby = [](const std::string& look) {
     return word_document("<w:p>" + set_in("Symbol", "abg") + "</w:p><w:p>" + words("x ") +
@@ -528,6 +573,12 @@ void verify_redaction_of_symbol_text_beside_the_text() {
   require(hide("fodt", charted_document("plain", "symbol", "Sales", "abg")).refused,
           "a chart's category on an axis in the Symbol font is found");
   stays("a chart's title", "fodt", charted_document("plain", "plain", "abg", "Q1"));
+  // An axis does not draw the names of the series, nor the legend the categories.
+  require(hide("fodt", charted_document("plain", "plain", "Sales", "Q1", "abg", "symbol")).refused,
+          "a series in a legend in the Symbol font is found");
+  stays("a series beside an axis in the Symbol font", "fodt", charted_document("plain", "symbol", "Sales", "Q1", "abg"));
+  stays("a category beside a legend in the Symbol font", "fodt",
+        charted_document("plain", "plain", "Sales", "abg", "S", "symbol"));
 }
 
 // Overlapping bookmarks repeat each other's text; each is still known.

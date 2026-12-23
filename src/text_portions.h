@@ -99,7 +99,9 @@ std::string stored_paragraph_text(
 // bookmark is empty when the text is not a bookmark's.
 struct RepeatedText {
   bool text = false;
-  std::string bookmark;
+  // The number of a paragraph: its list label.
+  bool number = false;
+  std::string bookmark{};
 };
 RepeatedText repeated_text(const css::uno::Reference<css::text::XTextField>& field);
 

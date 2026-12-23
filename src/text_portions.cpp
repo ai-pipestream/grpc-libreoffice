@@ -273,12 +273,12 @@ RepeatedText repeated_text(const Reference<css::text::XTextField>& field) {
   sal_Int16 source = css::text::ReferenceFieldSource::REFERENCE_MARK;
   props->getPropertyValue("ReferenceFieldPart") >>= shown;
   props->getPropertyValue("ReferenceFieldSource") >>= source;
-  for (const sal_Int16 number : {part::PAGE, part::PAGE_DESC, part::UP_DOWN, part::NUMBER,
-                                 part::NUMBER_NO_CONTEXT, part::NUMBER_FULL_CONTEXT}) {
-    if (shown == number) return {};
+  if (shown == part::PAGE || shown == part::PAGE_DESC || shown == part::UP_DOWN) return {};
+  if (shown == part::NUMBER || shown == part::NUMBER_NO_CONTEXT || shown == part::NUMBER_FULL_CONTEXT) {
+    return {.number = true};
   }
   const bool bookmark = source == css::text::ReferenceFieldSource::BOOKMARK;
-  return {true, bookmark ? text_field_target(field) : std::string()};
+  return {.text = true, .bookmark = bookmark ? text_field_target(field) : std::string()};
 }
 
 namespace {
