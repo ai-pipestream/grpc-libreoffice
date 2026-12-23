@@ -99,7 +99,7 @@ std::string stored_paragraph_text(
 // bookmark is empty when the text is not a bookmark's.
 struct RepeatedText {
   bool text = false;
-  // The number of a paragraph: its list label.
+  // The number of a paragraph, which is its list label, or a chapter's.
   bool number = false;
   std::string bookmark{};
 };

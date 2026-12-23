@@ -36,4 +36,10 @@ Intervals covered_by_either(const CodePoints& shown, const CodePoints& stored,
 
 CodePoints masked(CodePoints text, const Intervals& intervals);
 
+// A list format names the numbers it prints ("%1%.%2%"). These names are no
+// text: one character stands for each in the first, and the second puts them
+// back.
+rtl::OUString without_number_names(const rtl::OUString& format, std::vector<rtl::OUString>* names);
+rtl::OUString with_number_names(const rtl::OUString& text, const std::vector<rtl::OUString>& names);
+
 }  // namespace grlibre

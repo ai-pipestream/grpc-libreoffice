@@ -8,6 +8,7 @@
 #include <com/sun/star/beans/PropertyValue.hpp>
 #include <com/sun/star/beans/XPropertySet.hpp>
 #include <com/sun/star/chart2/XChartDocument.hpp>
+#include <com/sun/star/container/XIndexReplace.hpp>
 #include <com/sun/star/container/XNameAccess.hpp>
 #include <com/sun/star/frame/XModel.hpp>
 #include <com/sun/star/uno/Reference.hxx>
@@ -21,8 +22,8 @@ bool in_symbol_font(const css::uno::Reference<css::beans::XPropertySet>& props,
                     const char* property = "CharFontName");
 
 // Whether a paragraph shows its list label in the Symbol font, as far as the
-// paragraph and not the list decides it: its own font, or that of its end mark,
-// which can have a character style.
+// paragraph and not the list decides it: the font of its end mark, then that of
+// the mark's character style, then the paragraph's own.
 bool label_in_symbol_font(const css::uno::Reference<css::beans::XPropertySet>& paragraph,
                           const css::uno::Reference<css::container::XNameAccess>& styles);
 
@@ -57,9 +58,10 @@ bool note_mark_in_symbol_font(const css::uno::Reference<css::beans::XPropertySet
                               const css::uno::Reference<css::uno::XInterface>& document,
                               const css::uno::Reference<css::container::XNameAccess>& styles);
 
-// Adds the characters of a list level's label that the Symbol font shows as
-// others: those around the number, and every letter when the number is letters.
-void add_symbol_label_characters(const css::uno::Sequence<css::beans::PropertyValue>& level,
-                                 std::set<char32_t>* characters);
+// Adds the characters of the label of one of the list's levels that the Symbol
+// font shows as others: those around the number, and every letter when the
+// number, or that of a level further up which the label repeats, is letters.
+void add_symbol_label_characters(const css::uno::Reference<css::container::XIndexReplace>& rules,
+                                 sal_Int32 level, std::set<char32_t>* characters);
 
 }  // namespace grlibre

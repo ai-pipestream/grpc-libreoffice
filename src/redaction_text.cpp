@@ -71,4 +71,37 @@ CodePoints masked(CodePoints text, const Intervals& intervals) {
   return text;
 }
 
+namespace {
+constexpr sal_Unicode kNumberName = 1;
+}  // namespace
+
+rtl::OUString without_number_names(const rtl::OUString& format, std::vector<rtl::OUString>* names) {
+  rtl::OUStringBuffer text;
+  for (sal_Int32 at = 0; at < format.getLength();) {
+    sal_Int32 end = at + 1;
+    while (format[at] == '%' && end < format.getLength() && format[end] >= '0' && format[end] <= '9') end++;
+    if (end > at + 1 && end < format.getLength() && format[end] == '%') {
+      names->push_back(format.copy(at, end + 1 - at));
+      text.append(kNumberName);
+      at = end + 1;
+    } else {
+      text.append(format[at++]);
+    }
+  }
+  return text.makeStringAndClear();
+}
+
+rtl::OUString with_number_names(const rtl::OUString& text, const std::vector<rtl::OUString>& names) {
+  rtl::OUStringBuffer format;
+  size_t name = 0;
+  for (sal_Int32 at = 0; at < text.getLength(); at++) {
+    if (text[at] == kNumberName && name < names.size()) {
+      format.append(names[name++]);
+    } else {
+      format.append(text[at]);
+    }
+  }
+  return format.makeStringAndClear();
+}
+
 }  // namespace grlibre

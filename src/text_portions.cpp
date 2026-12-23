@@ -267,7 +267,10 @@ std::string stored_paragraph_text(
 
 RepeatedText repeated_text(const Reference<css::text::XTextField>& field) {
   namespace part = css::text::ReferenceFieldPart;
-  if (!field.is() || text_field_code(field) != "GetReference") return {};
+  if (!field.is()) return {};
+  const std::string code = text_field_code(field);
+  if (code == "Chapter") return {.number = true};
+  if (code != "GetReference") return {};
   const Reference<css::beans::XPropertySet> props(field, css::uno::UNO_QUERY_THROW);
   sal_Int16 shown = part::TEXT;
   sal_Int16 source = css::text::ReferenceFieldSource::REFERENCE_MARK;

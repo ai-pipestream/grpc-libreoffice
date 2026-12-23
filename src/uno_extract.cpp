@@ -193,6 +193,7 @@
 #include "redaction_text.h"
 #include "shown_font.h"
 #include "symbol_font.h"
+#include "symbol_repeats.h"
 #include "text_portions.h"
 #include "uno_text.h"
 #include "ai/pipestream/office/v1/office_service.pb.h"
@@ -6016,10 +6017,7 @@ struct RedactWalk {
   // The document's character styles, by name.
   Reference<css::container::XNameAccess> character_styles;
   Reference<css::uno::XInterface> document;
-  // The characters of list labels in the Symbol font that it shows as others. A
-  // reference to a number that has one of them can repeat such a label.
-  std::set<char32_t> symbol_labels = {};
-  bool numbers_repeated = false;
+  SymbolRepeats repeats = {};
   Warner* warner = nullptr;
   // The first refusal; every walk unwinds once it is set. It names the
   // region, never the text found there.
@@ -6290,11 +6288,9 @@ void collect_segments(const Reference<css::container::XEnumerationAccess>& porti
         const auto target = walk.bookmarks.find(repeated.bookmark);
         segment.unresolved = target == walk.bookmarks.end() || target->second.stored != stored;
         if (!segment.unresolved) segment.meant = code_points(oustring(target->second.shown));
-      } else if (repeated.number) {
-        walk.numbers_repeated = true;
-        segment.unresolved = std::ranges::any_of(
-            segment.stored, [&walk](char32_t c) { return walk.symbol_labels.contains(c); });
-        if (segment.unresolved) segment.meant = code_points(oustring(symbol_text(stored)));
+      } else if (walk.repeats.add_field(stored, repeated.number, shown != segment.stored)) {
+        segment.unresolved = true;
+        segment.meant = code_points(oustring(symbol_text(stored)));
       }
       out->push_back(std::move(segment));
     } else if (nests_portions(type)) {
@@ -6416,16 +6412,17 @@ void rewrite_segment(const TextSegment& segment, const Intervals& local,
 // shows its label, on its_level, in the Symbol font. The font of a level's own
 // style goes before that.
 bool redact_numbering_levels(const Reference<css::container::XIndexReplace>& rules,
-                             const std::string& region, RedactWalk& walk, bool in_symbol = false,
-                             sal_Int32 its_level = 0) {
+                             const rtl::OUString& list, const std::string& region, RedactWalk& walk,
+                             bool in_symbol = false, sal_Int32 its_level = -1) {
   bool changed = false;
+  walk.repeats.add_list(rules, list);
   for (sal_Int32 level = 0; rules.is() && level < rules->getCount(); level++) {
     if (walk.refused()) return changed;
     css::uno::Sequence<css::beans::PropertyValue> entries;
     if (!(rules->getByIndex(level) >>= entries)) continue;
     const bool level_in_symbol =
         level_in_symbol_font(entries, in_symbol && level == its_level, walk.character_styles);
-    if (level_in_symbol) add_symbol_label_characters(entries, &walk.symbol_labels);
+    if (level_in_symbol && level == its_level) walk.repeats.add_label(list, level);
     std::vector<css::beans::PropertyValue> rewritten;
     for (const css::beans::PropertyValue& entry : entries) {
       if (entry.Name != "Prefix" && entry.Name != "Suffix"
@@ -6434,9 +6431,10 @@ bool redact_numbering_levels(const Reference<css::container::XIndexReplace>& rul
       }
       rtl::OUString value;
       if (!(entry.Value >>= value)) continue;
-      if (std::optional<rtl::OUString> masked_value =
-              redact_value(value, region, walk, level_in_symbol)) {
-        rewritten.push_back({entry.Name, entry.Handle, css::uno::Any(*masked_value),
+      std::vector<rtl::OUString> numbers;
+      const rtl::OUString text = without_number_names(value, &numbers);
+      if (std::optional<rtl::OUString> masked_value = redact_value(text, region, walk, level_in_symbol)) {
+        rewritten.push_back({entry.Name, entry.Handle, css::uno::Any(with_number_names(*masked_value, numbers)),
                              entry.State});
       }
     }
@@ -6462,10 +6460,17 @@ void redact_numbering_property(const Reference<css::beans::XPropertySet>& props,
     if (info.is() && !info->hasPropertyByName(property)) return;
     Reference<css::container::XIndexReplace> rules;
     if (!(props->getPropertyValue(property) >>= rules) || !rules.is()) return;
-    sal_Int16 level = 0;
+    // A list style has no paragraph that shows one of its labels.
+    sal_Int16 level = -1;
     if (!info.is() || info->hasPropertyByName("NumberingLevel")) props->getPropertyValue("NumberingLevel") >>= level;
     const bool in_symbol = label_in_symbol_font(props, walk.character_styles);
-    if (redact_numbering_levels(rules, region, walk, in_symbol, level) && walk.replacing()) {
+    rtl::OUString list;
+    if (info.is() && info->hasPropertyByName("NumberingStyleName")) {
+      props->getPropertyValue("NumberingStyleName") >>= list;
+    } else if (const Reference<css::container::XNamed> style(props, UNO_QUERY); style.is()) {
+      list = style->getName();
+    }
+    if (redact_numbering_levels(rules, list, region, walk, in_symbol, level) && walk.replacing()) {
       props->setPropertyValue(property, css::uno::Any(rules));
     }
   } catch (const css::beans::UnknownPropertyException&) {
@@ -6488,6 +6493,7 @@ void redact_paragraph(const Reference<css::container::XEnumerationAccess>& parag
   collect_segments(paragraph, region, 0, walk, &segments);
   if (walk.refused() || segments.empty()) return;
   for (const TextSegment& segment : segments) {
+    walk.repeats.add_heading(Reference<css::beans::XPropertySet>(paragraph, UNO_QUERY), segment.text, segment.stored);
     for (const char* name : {"HyperLinkURL", "HyperLinkName", "HyperLinkTarget"}) {
       redact_property(segment.props, name, region + " (a hyperlink)", walk);
     }
@@ -6945,7 +6951,7 @@ void redact_numbering_rules(const Reference<css::text::XTextDocument>& text_doc,
   Reference<css::text::XChapterNumberingSupplier> chapters(text_doc, UNO_QUERY);
   if (chapters.is()) {
     try {
-      redact_numbering_levels(chapters->getChapterNumberingRules(),
+      redact_numbering_levels(chapters->getChapterNumberingRules(), "Outline",
                               "the outline numbering", walk);
     } catch (const css::uno::Exception& error) {
       if (!walk.replacing()) walk.refuse("the outline numbering cannot be inspected");
@@ -6993,12 +6999,9 @@ void redact_text_regions(const Reference<css::text::XTextDocument>& text_doc,
 void redact_text_document(const Reference<css::text::XTextDocument>& text_doc,
                           const Reference<css::frame::XModel>& model,
                           RedactWalk& walk) {
-  const size_t labels_known = walk.symbol_labels.size();
   redact_text_regions(text_doc, model, walk);
-  // A reference to a number can stand before the list that it repeats a label of.
-  if (!walk.refused() && walk.numbers_repeated && walk.symbol_labels.size() > labels_known) {
-    redact_text_regions(text_doc, model, walk);
-  }
+  // A field can stand before the text that it repeats.
+  if (!walk.refused() && walk.repeats.start_over()) redact_text_regions(text_doc, model, walk);
   Reference<css::text::XDocumentIndexesSupplier> indexes_supplier(text_doc,
                                                                   UNO_QUERY);
   Reference<css::container::XIndexAccess> indexes(
@@ -7690,7 +7693,7 @@ RedactionResult apply_redaction(const RenderOptions& options,
                       .bookmarks = std::move(rewrite.bookmarks),
                       .character_styles = rewrite.character_styles,
                       .document = text_doc,
-                      .symbol_labels = std::move(rewrite.symbol_labels),
+                      .repeats = std::move(rewrite.repeats),
                       .warner = &warner,
                       .refusal = {},
                       .ole_depth = -1};

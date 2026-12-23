@@ -528,6 +528,17 @@ void verify_redaction_of_symbol_text_beside_the_text() {
     require(other == "see abg1)", "a reference to a label in another font stays, got: " + other);
   }
 
+  // A list names the numbers it prints by the level, and such a name is no text.
+  officev1::StreamOptions digit;
+  digit.add_redact_spans()->set_char_end(1);
+  std::vector<std::string> numbered;
+  run_with_extras("pdf", "docx",
+                  word_document("<w:p>" + words("1") + R"(</w:p><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>)" + words("item") + "</w:p>",
+                                R"X(<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="2"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1)"/><w:lvlJc w:val="left"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>)X"),
+                  digit, &numbered);
+  const std::string second_item = pdf_text(fold_pdf(numbered));
+  require(second_item.contains("2)") && !second_item.contains("%"), "a list's number stays, got: " + second_item);
+
   // The number of an item can have the labels of those it is nested under in
   // it, wherever they stand, and the reference can stand before them all. A
   // hidden text can start before the reference.
@@ -568,6 +579,46 @@ void verify_redaction_of_symbol_text_beside_the_text() {
   hidden("a list label with a style on its paragraph's mark", "docx",
          numbered_document("abg", "", R"(<w:rPr><w:rStyle w:val="CS"/></w:rPr>)", "",
                            R"(<w:style w:type="character" w:styleId="CS"><w:name w:val="CS"/>)" + std::string(kSymbolLook) + "</w:style>"));
+
+  // Its own font goes before that of the style.
+  stays("a list label whose paragraph's mark has a style in Symbol", "docx",
+        numbered_document("abg", "", R"(<w:rPr><w:rStyle w:val="CS"/><w:rFonts w:ascii="Liberation Sans" w:hAnsi="Liberation Sans"/></w:rPr>)", "",
+                          R"(<w:style w:type="character" w:styleId="CS"><w:name w:val="CS"/>)" + std::string(kSymbolLook) + "</w:style>"));
+  // A level that no paragraph is on shows no label.
+  const std::string unused = see(referred(
+      R"(</w:lvl><w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%2"/><w:lvlJc w:val="left"/>)" +
+          std::string(kSymbolLook), " \\r"));
+  require(unused == "see abg1)", "a reference beside an unused level in the Symbol font stays, got: " + unused);
+  // A label can have the letters of the level above in it.
+  const auto lettered = [](int level, const std::string& text) {
+    return R"(<w:p><w:pPr><w:numPr><w:ilvl w:val=")" + std::to_string(level) + R"("/><w:numId w:val="1"/></w:numPr></w:pPr>)" + text + "</w:p>";
+  };
+  const std::string above = second(word_document(
+      "<w:p>" + set_in("Symbol", "b") + "</w:p><w:p>" + words("see ") + reference_in("Liberation Sans", "b.1)", "mark", " \\r") + "</w:p>" +
+          lettered(0, words("one")) + lettered(0, words("two")) +
+          lettered(1, R"(<w:bookmarkStart w:id="1" w:name="mark"/>)" + words("child") + R"(<w:bookmarkEnd w:id="1"/>)"),
+      R"X(<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%1)"/><w:lvlJc w:val="left"/></w:lvl><w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2)"/><w:lvlJc w:val="left"/>)X" +
+          std::string(kSymbolLook) + R"(</w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>)"), 1);
+  require(above == "see █.1)", "a parent's letter in a label in the Symbol font is hidden, got: " + above);
+
+  // Other fields repeat a label, a heading or each other in a font of their own.
+  const std::string outline =
+      R"X(<text:outline-style style:name="Outline"><text:outline-level-style text:level="1" text:style-name="S" style:num-format="1" style:num-prefix="abg" style:num-suffix=")"/></text:outline-style>)X";
+  const std::string chapter =
+      R"(<text:p><text:chapter text:display="number-and-name" text:outline-level="1">abg1) Head</text:chapter></text:p>)";
+  hidden("a chapter field's number", "fodt",
+         symbol_text_document(std::string(kSymbolWords) + R"(<text:h text:outline-level="1">Head</text:h>)" + chapter, outline), 2);
+  hidden("a chapter field's name", "fodt",
+         symbol_text_document(std::string(kSymbolWords) +
+             R"(<text:h text:outline-level="1"><text:span text:style-name="T">abg</text:span></text:h><text:p><text:chapter text:display="name" text:outline-level="1">abg</text:chapter></text:p>)"), 2);
+  const std::string field = R"(<text:user-field-get text:name="v">abg</text:user-field-get>)";
+  auto fields = [&field](const std::string& shown) {
+    return symbol_text_document(
+        R"(<text:user-field-decls><text:user-field-decl text:name="v" office:value-type="string" office:string-value="abg"/></text:user-field-decls>)" +
+        std::string(kSymbolWords) + "<text:p>" + field + "</text:p><text:p>" + shown + "</text:p>");
+  };
+  hidden("a field shown once more", "fodt", fields(R"(<text:span text:style-name="T">)" + field + "</text:span>"), 2);
+  stays("a field", "fodt", fields(field));
 
   // The mark of a note cannot be rewritten in place.
   require(hide("docx", noted(kSymbolLook)).refused, "a note's mark in the Symbol font is found");

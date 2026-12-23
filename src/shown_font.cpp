@@ -142,16 +142,16 @@ bool in_symbol_font(const Reference<css::beans::XPropertySet>& props, const char
 
 bool label_in_symbol_font(const Reference<css::beans::XPropertySet>& paragraph,
                           const Reference<css::container::XNameAccess>& styles) {
-  if (in_symbol_font(paragraph)) return true;
-  if (!has(paragraph, "ListAutoFormat")) return false;
   Sequence<css::beans::NamedValue> mark;
-  paragraph->getPropertyValue("ListAutoFormat") >>= mark;
+  if (has(paragraph, "ListAutoFormat")) paragraph->getPropertyValue("ListAutoFormat") >>= mark;
+  std::optional<rtl::OUString> by_style;
   for (const css::beans::NamedValue& value : mark) {
+    if (value.Name == "CharFontName") return names_symbol(value.Value);
     rtl::OUString style;
-    if (value.Name == "CharFontName" && names_symbol(value.Value)) return true;
-    if (value.Name == "CharStyleName" && (value.Value >>= style) && style_in_symbol_font(styles, style)) return true;
+    if (value.Name != "CharStyleName" || !(value.Value >>= style) || !styles.is()) continue;
+    by_style = font_set_by_style(styles, style);
   }
-  return false;
+  return by_style.has_value() ? is_symbol_font(utf8(*by_style)) : in_symbol_font(paragraph);
 }
 
 ChartSymbolTexts chart_symbol_texts(const Reference<css::chart2::XChartDocument>& chart) {
@@ -249,7 +249,7 @@ bool note_mark_in_symbol_font(const Reference<css::beans::XPropertySet>& portion
   return in_symbol_font(first_paragraph(note));
 }
 
-void add_symbol_label_characters(const Sequence<css::beans::PropertyValue>& level,
+void add_symbol_label_characters(const Reference<css::container::XIndexReplace>& rules, sal_Int32 level,
                                  std::set<char32_t>* characters) {
   auto add = [characters](const rtl::OUString& text) {
     const CodePoints stored = code_points(text);
@@ -258,17 +258,30 @@ void add_symbol_label_characters(const Sequence<css::beans::PropertyValue>& leve
       if (i >= shown.size() || stored[i] != shown[i]) characters->insert(stored[i]);
     }
   };
-  for (const css::beans::PropertyValue& entry : level) {
-    rtl::OUString text;
-    sal_Int16 type = css::style::NumberingType::ARABIC;
-    if (entry.Name == "Prefix" || entry.Name == "Suffix" || entry.Name == "ListFormat") {
-      entry.Value >>= text;
-    } else if (entry.Name == "NumberingType" && (entry.Value >>= type)) {
-      const bool letters = type != css::style::NumberingType::ARABIC && type != css::style::NumberingType::CHAR_SPECIAL
-                           && type != css::style::NumberingType::NUMBER_NONE && type != css::style::NumberingType::BITMAP;
-      if (letters) text = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  // The levels whose numbers the label has, by the count of them or by name.
+  sal_Int16 numbers = 1;
+  rtl::OUString format;
+  for (sal_Int32 from = level; from >= 0; from--) {
+    Sequence<css::beans::PropertyValue> entries;
+    rules->getByIndex(from) >>= entries;
+    for (const css::beans::PropertyValue& entry : entries) {
+      rtl::OUString text;
+      sal_Int16 type = css::style::NumberingType::ARABIC;
+      if (from == level && (entry.Name == "Prefix" || entry.Name == "Suffix" || entry.Name == "ListFormat")) {
+        entry.Value >>= text;
+        if (entry.Name == "ListFormat") format = text;
+        add(text);
+      } else if (from == level && entry.Name == "ParentNumbering") {
+        entry.Value >>= numbers;
+      } else if (entry.Name == "NumberingType" && (entry.Value >>= type)) {
+        namespace kind = css::style::NumberingType;
+        const bool letters = type != kind::ARABIC && type != kind::CHAR_SPECIAL && type != kind::NUMBER_NONE
+                             && type != kind::BITMAP;
+        const bool printed =
+            from == level || from > level - numbers || format.indexOf("%" + rtl::OUString::number(from + 1) + "%") >= 0;
+        if (letters && printed) add("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ");
+      }
     }
-    add(text);
   }
 }
 
