@@ -20,6 +20,7 @@
 
 #include "symbol_font.h"
 #include "uno_extract.h"
+#include "redaction_text.h"
 #include "uno_text.h"
 
 namespace grlibre {
@@ -294,18 +295,19 @@ constexpr size_t kMaxBookmarkedBytes = 50'000'000;
 struct BookmarkStart {
   size_t shown = 0;
   size_t stored = 0;
-  size_t references = 0;
+  size_t fields = 0;
 };
 
 // One pass over a text that holds bookmarks: what it says up to here, how many
-// cross-references it has had, and the bookmarks that are open.
+// fields it has had that a redaction can change, and the bookmarks that are open.
 struct BookmarkPass {
   const std::set<rtl::OUString>& names;
+  const std::set<char32_t>& characters;
   std::map<std::string, BookmarkedText>& texts;
   size_t& bytes;
   std::string shown;
   std::string stored;
-  size_t references = 0;
+  size_t fields = 0;
   std::map<rtl::OUString, BookmarkStart> open;
 };
 
@@ -319,14 +321,14 @@ void pass_bookmark(const Reference<css::beans::XPropertySet>& portion, BookmarkP
   bool collapsed = false;
   portion->getPropertyValue("IsStart") >>= starts;
   portion->getPropertyValue("IsCollapsed") >>= collapsed;
-  if (starts) pass.open[name] = {pass.shown.size(), pass.stored.size(), pass.references};
+  if (starts) pass.open[name] = {pass.shown.size(), pass.stored.size(), pass.fields};
   if (starts && !collapsed) return;
   const auto start = pass.open.find(name);
   if (start == pass.open.end()) return;
   const BookmarkStart from = start->second;
   pass.open.erase(start);
   const size_t length = pass.shown.size() - from.shown + pass.stored.size() - from.stored;
-  if (from.references != pass.references || length > kMaxBookmarkedBytes - pass.bytes) return;
+  if (from.fields != pass.fields || length > kMaxBookmarkedBytes - pass.bytes) return;
   pass.bytes += length;
   pass.texts.insert_or_assign(utf8(name), BookmarkedText{pass.shown.substr(from.shown), pass.stored.substr(from.stored)});
 }
@@ -348,12 +350,15 @@ void pass_portions(const Reference<css::container::XEnumerationAccess>& paragrap
       own = utf8(range->getString());
     } else if (type == "TextField") {
       const Reference<css::text::XTextField> field = portion_field(props);
-      if (repeated_text(field).text) pass.references++;
       own = field_result(range, field, field.is() ? text_field_code(field) : std::string());
+      // What a field shows can be rewritten later, and then in what repeats it.
+      const bool can_change = std::ranges::any_of(
+          code_points(oustring(own)), [&pass](char32_t c) { return pass.characters.contains(c); });
+      if (can_change || repeated_text(field).text) pass.fields++;
     } else if (nests_portions(type)) {
       const auto inner = nested_portions(type, props);
       // What stands deeper is not read, and may be a cross-reference.
-      if (depth >= kMaxPortionNesting) pass.references++;
+      if (depth >= kMaxPortionNesting) pass.fields++;
       if (inner.is() && depth < kMaxPortionNesting) pass_portions(inner, depth + 1, pass);
     }
     pass.stored += own;
@@ -397,11 +402,16 @@ std::map<std::string, BookmarkedText> bookmarked_texts(
     const Reference<css::uno::XInterface> holder(bookmark->getAnchor()->getText(), UNO_QUERY);
     if (holder.is()) holders.emplace(holder.get(), holder);
   }
+  // The characters of the text to hide.
+  std::set<char32_t> characters;
+  for (const auto* list : {&pieces, &stored_pieces}) {
+    for (const std::u32string& piece : *list) characters.insert(piece.begin(), piece.end());
+  }
   size_t bytes = 0;
   for (const auto& entry : holders) {
     const Reference<css::container::XEnumerationAccess> text(entry.second, UNO_QUERY);
     if (!text.is()) continue;
-    BookmarkPass pass{.names = names, .texts = texts, .bytes = bytes, .shown = {}, .stored = {}, .references = 0, .open = {}};
+    BookmarkPass pass{.names = names, .characters = characters, .texts = texts, .bytes = bytes, .shown = {}, .stored = {}, .fields = 0, .open = {}};
     const Reference<css::container::XEnumeration> paragraphs = text->createEnumeration();
     while (paragraphs->hasMoreElements()) {
       const Reference<css::container::XEnumerationAccess> paragraph(paragraphs->nextElement(), UNO_QUERY);
