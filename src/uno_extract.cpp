@@ -189,6 +189,7 @@
 
 #include "fault_injection.h"
 #include "gif_palette.h"
+#include "list_label.h"
 #include "pdf_page_range.h"
 #include "redaction_text.h"
 #include "shown_font.h"
@@ -2006,7 +2007,7 @@ bool fill_paragraph(const css::uno::Any& element, int32_t index,
                     const Reference<css::text::XTextViewCursor>& cursor,
                     CaretSpace* space, int64_t* offset, SelectionProbe* probe,
                     MarkerCollector* marks, officev1::Paragraph* out,
-                    Warner& warner) {
+                    ListLabels* labels, Warner& warner) {
   Reference<css::container::XEnumerationAccess> paragraph(element, UNO_QUERY);
   Reference<css::text::XTextRange> range(element, UNO_QUERY);
   if (!paragraph.is() || !range.is()) return false;
@@ -2025,11 +2026,7 @@ bool fill_paragraph(const css::uno::Any& element, int32_t index,
       sal_Int16 outline_level = 0;
       props->getPropertyValue("OutlineLevel") >>= outline_level;
       out->set_outline_level(outline_level);
-      sal_Bool is_numbered = false;
-      props->getPropertyValue("NumberingIsNumber") >>= is_numbered;
-      sal_Int16 list_level = 0;
-      props->getPropertyValue("NumberingLevel") >>= list_level;
-      if (is_numbered) out->set_list_level(list_level);
+      labels->read(props, out);
     } catch (const css::uno::Exception& error) {
       warner.warn(label + " style query failed", error);
     }
@@ -4929,6 +4926,7 @@ bool emit_page_styles(const Reference<css::frame::XModel>& model,
     return true;
   }
   if (!styles.is()) return true;
+  ListLabels labels(character_styles(model));
   for (sal_Int32 i = 0; i < styles->getCount(); i++) {
     Reference<css::style::XStyle> style;
     Reference<css::beans::XPropertySet> props;
@@ -4998,7 +4996,7 @@ bool emit_page_styles(const Reference<css::frame::XModel>& model,
             officev1::Paragraph paragraph;
             if (fill_paragraph(paragraphs->nextElement(), index, no_cursor,
                                nullptr, nullptr, nullptr, marks, &paragraph,
-                               warner)) {
+                               &labels, warner)) {
               *header_footer->add_paragraphs() = paragraph;
               index++;
             }
@@ -5061,6 +5059,7 @@ bool emit_text_content(const Reference<css::text::XTextDocument>& text_doc,
     Reference<css::container::XEnumeration> elements = body->createEnumeration();
     int32_t paragraph_index = 0;
     int64_t annotation_offset = 0;
+    ListLabels labels(character_styles(text_doc));
     // When only markers want the body walk, the caret and line-rectangle
     // measurements behind the unselected paragraph part stay skipped.
     Reference<css::text::XTextViewCursor> paragraph_cursor =
@@ -5088,7 +5087,7 @@ bool emit_text_content(const Reference<css::text::XTextDocument>& text_doc,
       const size_t losses = warner.losses();
       if (!fill_paragraph(element, paragraph_index, paragraph_cursor,
                           &caret_space, &annotation_offset, line_probe, marks,
-                          event.mutable_paragraph(), warner)) {
+                          event.mutable_paragraph(), &labels, warner)) {
         continue;
       }
       warner.mark_gap(losses, event.mutable_paragraph());

@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "ai/pipestream/office/v1/office_service.pb.h"
+#include "docling_map.h"
 #include "worker_fixture.h"
 #include "worker_runner.h"
 
@@ -811,6 +812,74 @@ void verify_slide_comments_leave_no_marker() {
   require(commented.images == plain.images, "a comment does not change the image of its slide");
 }
 
+// A list item arrives with the label the page shows before it, and with the
+// list it belongs to.
+void verify_list_labels() {
+  auto level = [](int number, const std::string& format, const std::string& label, const std::string& font = "") {
+    return "<w:lvl w:ilvl=\"" + std::to_string(number) + "\"><w:start w:val=\"1\"/><w:numFmt w:val=\"" + format +
+           "\"/><w:lvlText w:val=\"" + label + "\"/><w:lvlJc w:val=\"left\"/>" +
+           (font.empty() ? "" : "<w:rPr><w:rFonts w:ascii=\"" + font + "\" w:hAnsi=\"" + font + "\" w:hint=\"default\"/></w:rPr>") +
+           "</w:lvl>";
+  };
+  auto item = [](int list, int depth, const std::string& text) {
+    return "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"" + std::to_string(depth) + "\"/><w:numId w:val=\"" +
+           std::to_string(list) + "\"/></w:numPr></w:pPr>" + words(text) + "</w:p>";
+  };
+  auto list = [](int id, const std::string& levels) {
+    return "<w:abstractNum w:abstractNumId=\"" + std::to_string(id) + "\">" + levels + "</w:abstractNum>";
+  };
+  const std::string numbering =
+      list(1, level(0, "decimal", "%1.") + level(1, "lowerLetter", "(%2)") + level(2, "upperRoman", "%1.%3")) +
+      list(2, level(0, "bullet", "\uF0B7", "Symbol") + level(1, "bullet", "o", "Courier New") +
+                  level(2, "bullet", "–") + level(3, "bullet", "\uF0A7", "Wingdings") + level(4, "bullet", "\uF0FC", "Wingdings")) +
+      list(3, level(0, "none", "")) +
+      R"(<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="2"/></w:num>)"
+      R"(<w:num w:numId="3"><w:abstractNumId w:val="3"/></w:num><w:num w:numId="4"><w:abstractNumId w:val="1"/>)"
+      R"(<w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num>)";
+  const auto events = events_of(
+      "docx",
+      word_document(item(1, 0, "one") + item(1, 1, "one a") + item(2, 0, "dot") + item(2, 1, "ring") +
+                        item(2, 2, "dash") + "<w:p>" + words("text") + "</w:p>" + item(1, 0, "two") +
+                        item(1, 2, "two one") + item(4, 0, "again") + item(3, 0, "bare") + item(2, 3, "square") + item(2, 4, "tick"),
+                    numbering),
+      "all");
+  const auto paragraphs = paragraphs_of(events);
+  struct Expected {
+    std::string text;
+    int level;
+    std::string label;
+    bool numbered;
+  };
+  const std::vector<Expected> expected = {
+      {"one", 0, "1.", true},   {"one a", 1, "(a)", true}, {"dot", 0, "•", false},      {"ring", 1, "o", false},
+      {"dash", 2, "–", false},  {"text", -1, "", false},   {"two", 0, "2.", true},      {"two one", 2, "2.I", true},
+      {"again", 0, "1.", true}, {"bare", 0, "", false},  {"square", 3, "▪", false},  {"tick", 4, "✓", false}};
+  std::string got;
+  for (const auto& paragraph : paragraphs) {
+    got += run_text(paragraph) + "|" + std::to_string(paragraph.list_level()) + "|" + paragraph.list_label() + "|" +
+           (paragraph.list_numbered() ? "number" : "") + "|" + std::to_string(paragraph.list_number()) + "\n";
+  }
+  require(paragraphs.size() >= expected.size(), "every paragraph arrives:\n" + got);
+  for (size_t i = 0; i < expected.size(); i++) {
+    const officev1::Paragraph& paragraph = paragraphs[i];
+    require(run_text(paragraph) == expected[i].text && paragraph.list_level() == expected[i].level &&
+                paragraph.list_label() == expected[i].label && paragraph.list_numbered() == expected[i].numbered,
+            "the label of \"" + expected[i].text + "\", got:\n" + got);
+  }
+  const auto number = [&paragraphs](size_t at) { return paragraphs[at].list_number(); };
+  require(number(0) == 1 && number(1) == 1 && number(6) == 1, "the items of one list say so, got:\n" + got);
+  require(number(2) == 2 && number(9) == 3 && number(5) == 0, "lists count as they appear, got:\n" + got);
+  grlibre::DoclingMapper mapper;
+  for (const auto& event : events) mapper.consume(event);
+  for (size_t i = 0; i < expected.size(); i++) {
+    const auto& text = mapper.document().texts(static_cast<int>(i));
+    require(text.has_list_item() == (expected[i].level >= 0), expected[i].text + " is a list item where it is one");
+    if (!text.has_list_item()) continue;
+    require(text.list_item().marker() == expected[i].label && text.list_item().enumerated() == expected[i].numbered,
+            "the document keeps the label of " + expected[i].text);
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -838,6 +907,7 @@ int main(int argc, char** argv) {
   check("bookmarks", verify_redaction_with_overlapping_bookmarks);
   check("form", verify_form_field_in_a_content_control);
   check("comments", verify_slide_comments_leave_no_marker);
+  check("lists", verify_list_labels);
   require(found, "no check is named " + only);
   std::println("hidden_text_test OK");
   return 0;

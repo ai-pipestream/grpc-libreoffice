@@ -21,6 +21,7 @@ value rides `custom_fields` any more.
 | Per-run character formatting | `TextItemBase.spans` / `TableCell.spans`: `formatting` (bold, italic, underline, strikethrough, monospace, small caps, overline, script), `font_family`, `font_size_pt`, `color`, `language`, `style_name`, `highlight_color` |
 | Uniform character formatting | `TextItemBase.formatting`, unchanged, now including `script` |
 | Paragraph style name | `TextItemBase.style_name`, verbatim |
+| A list item's label ("1.", "(b)", a bullet) as the page shows it | `ListItem.marker`, and `ListItem.enumerated` when it counts |
 | Comments | items under a `GROUP_LABEL_COMMENT_SECTION` group, back-linked from the annotated item's `comments` `FineRef` with the annotated range |
 | Tracked changes | `Document.changes`, each a `ChangeRecord` targeting the item range it touches, with its `comment` and, for a change stacked on another, that change as `successor` (kind, author, timestamp, comment) |
 | Bookmarks | `Document.anchors`, each a `NamedAnchor` targeting the item range it names |
@@ -199,8 +200,9 @@ Extraction side:
 
 Fold side:
 
-- **List markers and nesting depth.** `ListItem.marker`, `.enumerated`, and
-  the nesting level are unset, so nested lists flatten.
+- **List nesting depth.** The nesting level and `Paragraph.list_number` are
+  not in the document, so nested lists flatten. The labels of a deck's list
+  items are not read.
 
 ## Cell names that anchor nowhere
 
