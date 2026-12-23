@@ -1177,9 +1177,7 @@ class MarkerCollector {
     rtl::OUString text;
     props->getPropertyValue("Author") >>= text;
     out->set_author(utf8(text));
-    text = rtl::OUString();
-    props->getPropertyValue("Content") >>= text;
-    out->set_text(utf8(text));
+    out->set_text(shown_comment(props));
     try {
       text = rtl::OUString();
       props->getPropertyValue("Initials") >>= text;
@@ -1209,11 +1207,9 @@ class MarkerCollector {
     // Rich content when the field exposes its text; the plain Content
     // string already carries the content either way.
     Reference<css::text::XText> rich_text(field, UNO_QUERY);
-    if (!rich_text.is()) props->getPropertyValue("TextRange") >>= rich_text;
     if (rich_text.is()) {
       Reference<css::container::XEnumerationAccess> access(rich_text, UNO_QUERY);
       if (access.is()) {
-        out->set_text(shown_text(out->text(), access));
         Reference<css::container::XEnumeration> paragraphs =
             access->createEnumeration();
         while (paragraphs->hasMoreElements()) {
@@ -4131,12 +4127,13 @@ bool emit_calc_content(
               // Annotation text is guaranteed through XSimpleText, not
               // XText.
               Reference<css::text::XSimpleText> text(annotation, UNO_QUERY);
-              if (text.is()) comment->set_text(shown_text(text));
+              if (text.is()) comment->set_text(utf8(text->getString()));
               // A note imported from a file keeps its text as init data
               // until its caption exists, and the kit never builds the
               // caption, so the annotation reads empty. The annotation
-              // shape builds it, and reads the same text the file holds.
-              if (comment->text().empty()) {
+              // shape builds it, and reads the same text the file holds. Only
+              // the shape knows the fonts of the text.
+              if (symbol_text(comment->text()) != comment->text() || comment->text().empty()) {
                 Reference<css::sheet::XSheetAnnotationShapeSupplier> shapes(
                     annotation, UNO_QUERY);
                 Reference<css::text::XSimpleText> caption(
@@ -6057,6 +6054,15 @@ Intervals covered_intervals(const CodePoints& text,
   return merged(std::move(found));
 }
 
+// The intervals the pieces cover in a text as it is shown or as it is stored.
+Intervals covered_by_either(const CodePoints& shown, const CodePoints& stored,
+                            const std::vector<CodePoints>& pieces) {
+  Intervals found = covered_intervals(shown, pieces);
+  if (stored == shown) return found;
+  found.append_range(covered_intervals(stored, pieces));
+  return merged(std::move(found));
+}
+
 CodePoints masked(CodePoints text, const Intervals& intervals) {
   for (const auto& [first, last] : intervals) {
     for (size_t i = first; i < last && i < text.size(); i++) {
@@ -6074,6 +6080,9 @@ struct RedactWalk {
   enum class Mode { kReplace, kVerify };
   Mode mode = Mode::kReplace;
   std::vector<CodePoints> pieces;
+  // The codes stored for hidden text in the Symbol font. They read as other
+  // text anywhere else, so they count only where a field repeats such text.
+  std::vector<CodePoints> stored_pieces;
   Warner* warner = nullptr;
   // The first refusal; every walk unwinds once it is set. It names the
   // region, never the text found there.
@@ -6212,6 +6221,8 @@ struct TextSegment {
   // is a secret.
   CodePoints text;
   CodePoints stored;
+  // A cross-reference, which repeats text that can stand in another font.
+  bool repeats = false;
   // A hyperlink field whose target carries a piece: it is replaced by its
   // visible text whether or not that text is covered, and the link goes.
   bool drop_link = false;
@@ -6320,7 +6331,8 @@ void collect_segments(const Reference<css::container::XEnumerationAccess>& porti
       const bool drop_link =
           field.is() && link_field_carries_piece(field, region, walk);
       out->push_back({range, props, true, code_points(oustring(in_its_font(stored, props))),
-                      code_points(oustring(stored)), drop_link});
+                      code_points(oustring(stored)),
+                      field.is() && text_field_code(field) == "GetReference", drop_link});
     } else if (nests_portions(type)) {
       Reference<css::uno::XInterface> nested;
       props->getPropertyValue(type) >>= nested;
@@ -6493,17 +6505,17 @@ void redact_paragraph(const Reference<css::container::XEnumerationAccess>& parag
   if (walk.refused()) return;
   CodePoints joined;
   CodePoints stored;
+  CodePoints repeated;
   std::vector<size_t> starts;
   for (const TextSegment& segment : segments) {
     starts.push_back(joined.size());
     joined += segment.text;
     stored += segment.stored;
+    repeated += segment.repeats ? segment.stored : CodePoints(segment.text.size(), U'\0');
   }
-  Intervals intervals = covered_intervals(joined, walk.pieces);
-  if (stored != joined) {
-    intervals.append_range(covered_intervals(stored, walk.pieces));
-    intervals = merged(std::move(intervals));
-  }
+  Intervals intervals = covered_by_either(joined, stored, walk.pieces);
+  intervals.append_range(covered_intervals(repeated, walk.stored_pieces));
+  intervals = merged(std::move(intervals));
   const bool links_to_drop =
       std::ranges::any_of(segments, &TextSegment::drop_link);
   if (intervals.empty() && !links_to_drop) return;
@@ -6791,6 +6803,26 @@ void redact_frames(const Reference<css::text::XTextDocument>& text_doc,
   }
 }
 
+// Rewrites (or checks) the text of one comment. The office core takes the new
+// text without its formatting, so it is written as it was shown.
+void redact_comment_text(const Reference<css::beans::XPropertySet>& comment,
+                         RedactWalk& walk) {
+  if (!comment.is() || walk.refused()) return;
+  try {
+    rtl::OUString stored;
+    comment->getPropertyValue("Content") >>= stored;
+    CodePoints shown = code_points(oustring(shown_comment(comment)));
+    const Intervals intervals = covered_by_either(shown, code_points(stored), walk.pieces);
+    if (intervals.empty()) return;
+    if (!walk.replacing()) return walk.remains_in("a comment");
+    comment->setPropertyValue(
+        "Content", css::uno::Any(from_code_points(masked(std::move(shown), intervals))));
+  } catch (const css::uno::Exception& error) {
+    if (!walk.replacing()) walk.refuse("a comment cannot be inspected");
+    walk.warner->warn("redaction of a comment failed", error);
+  }
+}
+
 // Comment content, author, and initials. The anchored text is body text.
 void redact_comments(const Reference<css::text::XTextDocument>& text_doc,
                      RedactWalk& walk) {
@@ -6809,7 +6841,7 @@ void redact_comments(const Reference<css::text::XTextDocument>& text_doc,
     }
   }
   for (const Reference<css::beans::XPropertySet>& comment : comments) {
-    redact_property(comment, "Content", "a comment", walk);
+    redact_comment_text(comment, walk);
     redact_property(comment, "Author", "a comment's author", walk);
     redact_property(comment, "Initials", "a comment's initials", walk);
   }
@@ -7358,6 +7390,7 @@ void inspect_embedded_model(const Reference<css::frame::XModel>& inner,
                             int depth) {
   RedactWalk look{.mode = RedactWalk::Mode::kVerify,
                   .pieces = host.pieces,
+                  .stored_pieces = host.stored_pieces,
                   .warner = host.warner,
                   .refusal = {},
                   .ole_depth = -1};
@@ -7550,6 +7583,7 @@ RedactionResult apply_redaction(const RenderOptions& options,
                     "be read in full, so the spans cannot be placed");
     }
     std::vector<CodePoints> pieces;
+    std::vector<CodePoints> stored_pieces;
     for (const auto& [first, last] : spans) {
       if (last > length) {
         return refuse("redaction refused: span [" + std::to_string(first) + ", "
@@ -7563,18 +7597,19 @@ RedactionResult apply_redaction(const RenderOptions& options,
         const std::int64_t lo = std::max(first, paragraph.start);
         const std::int64_t hi = std::min(last, end);
         if (lo >= hi) continue;
-        // The same words may stand elsewhere as shown or as stored.
-        for (const CodePoints* form : {&paragraph.text, &paragraph.stored}) {
-          CodePoints piece = form->substr(static_cast<size_t>(lo - paragraph.start),
-                                          static_cast<size_t>(hi - lo));
+        for (const bool shown : {true, false}) {
+          const CodePoints& form = shown ? paragraph.text : paragraph.stored;
+          std::vector<CodePoints>& known = shown ? pieces : stored_pieces;
+          CodePoints piece = form.substr(static_cast<size_t>(lo - paragraph.start),
+                                         static_cast<size_t>(hi - lo));
           while (!piece.empty() && redaction_space(piece.front())) piece.erase(0, 1);
           while (!piece.empty() && redaction_space(piece.back())) piece.pop_back();
           const bool glyphs_only = std::ranges::all_of(
               piece, [](char32_t c) { return c == kRedactionGlyph; });
-          if (piece.empty() || glyphs_only || std::ranges::contains(pieces, piece)) {
+          if (piece.empty() || glyphs_only || std::ranges::contains(known, piece)) {
             continue;
           }
-          pieces.push_back(std::move(piece));
+          known.push_back(std::move(piece));
         }
       }
     }
@@ -7611,6 +7646,7 @@ RedactionResult apply_redaction(const RenderOptions& options,
     stage = "the rewrite";
     RedactWalk rewrite{.mode = RedactWalk::Mode::kReplace,
                        .pieces = pieces,
+                       .stored_pieces = stored_pieces,
                        .warner = &warner,
                        .refusal = {},
                        .ole_depth = -1};
@@ -7621,6 +7657,7 @@ RedactionResult apply_redaction(const RenderOptions& options,
     stage = "the verify walk";
     RedactWalk verify{.mode = RedactWalk::Mode::kVerify,
                       .pieces = pieces,
+                      .stored_pieces = stored_pieces,
                       .warner = &warner,
                       .refusal = {},
                       .ole_depth = -1};

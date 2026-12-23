@@ -4,6 +4,7 @@
 #include <com/sun/star/lang/XServiceInfo.hpp>
 #include <com/sun/star/table/XCell.hpp>
 #include <com/sun/star/text/FilenameDisplayFormat.hpp>
+#include <com/sun/star/text/XFootnote.hpp>
 #include <com/sun/star/text/XTextTable.hpp>
 
 #include "symbol_font.h"
@@ -177,6 +178,16 @@ void show_portions(const Reference<css::container::XEnumerationAccess>& paragrap
     } else if (nests_portions(type) && depth < kMaxPortionNesting) {
       const auto inner = nested_portions(type, props);
       if (inner.is()) show_portions(inner, depth + 1, text, at);
+    } else {
+      // The label of a footnote is part of the text around it too.
+      std::string own = utf8(range->getString());
+      if (own.empty() && type == "Footnote") {
+        Reference<css::text::XFootnote> note;
+        props->getPropertyValue("Footnote") >>= note;
+        if (note.is()) own = utf8(note->getAnchor()->getString());
+      }
+      const size_t found = text->find(own, *at);
+      if (found != std::string::npos && !own.empty()) *at = found + own.size();
     }
   }
 }
@@ -215,6 +226,14 @@ std::string shown_text(std::string stored,
   size_t at = 0;
   show_paragraphs(paragraphs, 0, &stored, &at);
   return stored;
+}
+
+std::string shown_comment(const Reference<css::beans::XPropertySet>& props) {
+  rtl::OUString content;
+  props->getPropertyValue("Content") >>= content;
+  Reference<css::container::XEnumerationAccess> paragraphs;
+  props->getPropertyValue("TextRange") >>= paragraphs;
+  return shown_text(utf8(content), paragraphs);
 }
 
 std::string plain_paragraph_text(

@@ -183,6 +183,15 @@ void verify_symbol_font_text() {
           "Symbol text reads as what it shows, got: " + run_text(paragraphs[0]));
 }
 
+// A text document whose first words carry a comment. The style T is the Symbol
+// font.
+std::string commented_document(const std::string& body, const std::string& comment) {
+  return R"(<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:dc="http://purl.org/dc/elements/1.1/" office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text"><office:automatic-styles><style:style style:name="T" style:family="text"><style:text-properties fo:font-family="Symbol"/></style:style></office:automatic-styles><office:body><office:text><text:p>)" +
+         body + "<office:annotation><dc:creator>Ann Lee</dc:creator><text:p>" + comment +
+         "</text:p></office:annotation></text:p></office:text></office:body></office:document>";
+}
+
 // Symbol text in the cells of a text table, beside the same letters in
 // another font, in a field's result, and in a text box.
 void verify_symbol_font_in_cells_and_fields() {
@@ -213,6 +222,15 @@ void verify_symbol_font_in_cells_and_fields() {
   for (const std::string& cell : cells) all += "[" + cell + "]";
   require(std::ranges::contains(cells, "abαβ\nγg"),
           "each part of a cell reads as its own font shows it, got: " + all);
+  const auto noted = events_of("fodt", commented_document(
+      "x</text:p><table:table xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\"><table:table-column/><table:table-row><table:table-cell><text:p>x<text:note text:note-class=\"footnote\"><text:note-citation text:label=\"a\">a</text:note-citation><text:note-body><text:p>note</text:p></text:note-body></text:note><text:span text:style-name=\"T\">a</text:span>y</text:p></table:table-cell></table:table-row></table:table><text:p>",
+      "ok"), "all-but-pages");
+  for (const auto& event : noted) {
+    if (event.has_table()) {
+      require(event.table().cells(0).text() == "xaαy",
+              "a footnote's label is not taken for the text after it, got: " + event.table().cells(0).text());
+    }
+  }
   require(std::ranges::contains(cells, "ab\nαβ\nαβ"),
           "the text of a table in a cell is part of the cell's, got: " + all);
 }
@@ -220,11 +238,9 @@ void verify_symbol_font_in_cells_and_fields() {
 // Symbol text in a comment of a text document.
 void verify_symbol_font_in_a_comment() {
   std::string text;
-  for (const auto& event : events_of(
-           "fodt",
-           R"(<?xml version="1.0" encoding="UTF-8"?>
-<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:dc="http://purl.org/dc/elements/1.1/" office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text"><office:automatic-styles><style:style style:name="T" style:family="text"><style:text-properties fo:font-family="Symbol"/></style:style></office:automatic-styles><office:body><office:text><text:p>Plan<office:annotation><dc:creator>Ann Lee</dc:creator><text:p>ab <text:span text:style-name="T">ab</text:span></text:p></office:annotation></text:p></office:text></office:body></office:document>)",
-           "all-but-pages")) {
+  for (const auto& event :
+       events_of("fodt", commented_document("Plan", "ab <text:span text:style-name=\"T\">ab</text:span>"),
+                 "all-but-pages")) {
     if (event.has_comment()) text = event.comment().text();
   }
   require(text == "ab αβ", "a comment reads as its fonts show it, got: " + text);
@@ -239,17 +255,20 @@ void verify_symbol_font_in_sheets_and_slides() {
       R"(<office:automatic-styles><style:style style:name="S" style:family="table-cell"><style:text-properties fo:font-family="Symbol"/></style:style><style:style style:name="T" style:family="text"><style:text-properties fo:font-family="Symbol"/></style:style></office:automatic-styles>)";
   std::string first;
   std::string second;
+  std::string note;
   for (const auto& event : events_of(
            "fods",
            head + "spreadsheet\">" + styles +
-               R"(<office:body><office:spreadsheet><table:table table:name="One"><table:table-row><table:table-cell table:style-name="S" office:value-type="string"><text:p>ab</text:p></table:table-cell><table:table-cell office:value-type="string"><text:p>ab</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document>)",
+               R"(<office:body><office:spreadsheet><table:table table:name="One"><table:table-row><table:table-cell table:style-name="S" office:value-type="string"><text:p>ab</text:p></table:table-cell><table:table-cell office:value-type="string"><office:annotation><text:p>ab <text:span text:style-name="T">ab</text:span></text:p></office:annotation><text:p>ab</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document>)",
            "all-but-pages")) {
+    if (event.has_sheet_cell_comment()) note = event.sheet_cell_comment().text();
     if (!event.has_sheet_row() || event.sheet_row().cells_size() < 2) continue;
     first = event.sheet_row().cells(0).display();
     second = event.sheet_row().cells(1).display();
   }
   require(first == "αβ" && second == "ab",
           "a sheet cell reads as its font shows it, got: " + first + ", " + second);
+  require(note == "ab αβ", "a sheet's comment reads as its fonts show it, got: " + note);
 
   std::string cell;
   std::string comment;
@@ -291,9 +310,10 @@ void verify_redaction_of_symbol_text() {
   expect("the same letters stored in the Symbol font",
          redacted("<w:p>" + plain + words(" plain") + "</w:p><w:p>" + symbols + "</w:p>", 0, 6),
          "|██████ plain|██████");
-  expect("the letters stored for a hidden Symbol text",
-         redacted("<w:p>" + symbols + words(" plain") + "</w:p><w:p>" + plain + "</w:p>", 0, 6),
-         "|██████ plain|██████");
+  // The other way round the letters are another text, and stay.
+  expect("letters that only store like a hidden Symbol text",
+         redacted("<w:p>" + set_in("Symbol", "a") + words(" is an angle") + "</w:p>", 0, 1),
+         "|█ is an angle");
   expect("a field that repeats a hidden Symbol text",
          redacted("<w:p><w:bookmarkStart w:id=\"1\" w:name=\"mark\"/>" + symbols +
                       "<w:bookmarkEnd w:id=\"1\"/></w:p><w:p>" + words("see ") +
@@ -312,6 +332,26 @@ void verify_redaction_of_symbol_text() {
   expect("the symbols beside a hidden one",
          redacted("<w:p>" + set_in("Symbol", "a\u00D2\u00B4\U0001F600bcd") + "</w:p>", 6, 7),
          "|α®×\U0001F600βχ█");
+}
+
+// A comment is hidden by what it shows, and the rest of it reads as before.
+void verify_redaction_of_symbol_text_in_a_comment() {
+  auto comment_after = [](const std::string& body, const std::string& comment, int64_t end) {
+    officev1::StreamOptions options;
+    options.add_redact_spans()->set_char_end(end);
+    std::string text;
+    for (const auto& event : events_of("fodt", commented_document(body, comment), "all-but-pages", options)) {
+      if (event.has_comment()) text = event.comment().text();
+    }
+    return text;
+  };
+  const std::string symbols = "<text:span text:style-name=\"T\">abg</text:span>";
+  auto expect = [](const std::string& got, const std::string& expected) {
+    require(got == expected, "a hidden comment: expected " + expected + ", got " + got);
+  };
+  expect(comment_after("αβγ secret", "see " + symbols + " and αβγ", 3), "see ███ and ███");
+  expect(comment_after("αβγ secret", "see " + symbols, 3), "see ███");
+  expect(comment_after("Smith", symbols + " was Smith", 5), "αβγ was █████");
 }
 
 // A text form field in a content control takes a value like any other.
@@ -401,6 +441,7 @@ int main(int argc, char** argv) {
   check("symbol-comment", verify_symbol_font_in_a_comment);
   check("symbol-sheets", verify_symbol_font_in_sheets_and_slides);
   check("symbol-redaction", verify_redaction_of_symbol_text);
+  check("comment-redaction", verify_redaction_of_symbol_text_in_a_comment);
   check("form", verify_form_field_in_a_content_control);
   check("comments", verify_slide_comments_leave_no_marker);
   require(found, "no check is named " + only);

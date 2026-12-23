@@ -55,6 +55,10 @@ std::string shown_text(const css::uno::Reference<Text>& text) {
   return shown_text(css::uno::Reference<css::text::XTextRange>(text.get()));
 }
 
+// The text of a comment in a text document, as its fonts show it; props are
+// those of its field.
+std::string shown_comment(const css::uno::Reference<css::beans::XPropertySet>& props);
+
 // What one field portion prints: the rendered result, with a file-name field
 // naming the upload. Empty for a field that renders nothing. Throws when the
 // field refuses its presentation.
