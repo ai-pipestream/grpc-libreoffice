@@ -425,13 +425,14 @@ constexpr const char* kSymbolLook = R"(<w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi
 // A numbered paragraph whose label starts with the letters. The look is that
 // of the label in its list, the mark's that of the paragraph's end mark.
 std::string numbered_document(const std::string& letters, const std::string& look, const std::string& mark,
-                              const std::string& after = "") {
+                              const std::string& after = "", const std::string& styles = "") {
   return word_document(
       "<w:p>" + set_in("Symbol", "abg") + "</w:p><w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr>" +
           mark + "</w:pPr><w:bookmarkStart w:id=\"1\" w:name=\"mark\"/>" + words("item") + "<w:bookmarkEnd w:id=\"1\"/></w:p>" + after,
       R"(<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val=")" +
           letters + "%1)" + R"("/><w:lvlJc w:val="left"/>)" + look +
-          R"(</w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>)");
+          R"(</w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>)",
+      "", styles);
 }
 
 // An OpenDocument text that starts with "abg" in the Symbol font. The style T
@@ -527,6 +528,47 @@ void verify_redaction_of_symbol_text_beside_the_text() {
     require(other == "see abg1)", "a reference to a label in another font stays, got: " + other);
   }
 
+  // The number of an item can have the labels of those it is nested under in
+  // it, wherever they stand, and the reference can stand before them all. A
+  // hidden text can start before the reference.
+  auto nested = [](const std::string& before, const std::string& part, const std::string& printed) {
+    const auto item = [](int list, int level, const std::string& text) {
+      return "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"" + std::to_string(level) + "\"/><w:numId w:val=\"" + std::to_string(list) +
+             "\"/></w:numPr></w:pPr>" + text + "</w:p>";
+    };
+    const auto level = [](int number, const std::string& text, const std::string& look) {
+      return "<w:lvl w:ilvl=\"" + std::to_string(number) + "\"><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/><w:lvlText w:val=\"" +
+             text + "\"/><w:lvlJc w:val=\"left\"/>" + look + "</w:lvl>";
+    };
+    const std::string plain = R"(<w:rPr><w:rFonts w:ascii="Liberation Sans" w:hAnsi="Liberation Sans"/></w:rPr>)";
+    return word_document(
+        "<w:p>" + before + set_in("Symbol", "b") + "</w:p><w:p>" + before + reference_in("Liberation Sans", printed, "mark", part) +
+            "</w:p>" + item(1, 0, words("parent")) + item(2, 0, words("other")) + R"(<w:tbl><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>)" +
+            item(1, 1, "<w:bookmarkStart w:id=\"1\" w:name=\"mark\"/>" + words("child") + "<w:bookmarkEnd w:id=\"1\"/>") +
+            "</w:tc></w:tr></w:tbl><w:p/>",
+        "<w:abstractNum w:abstractNumId=\"0\">" + level(0, "b%1.", kSymbolLook) + level(1, "x%2", plain) +
+            "</w:abstractNum><w:abstractNum w:abstractNumId=\"1\">" + level(0, "%1)", plain) +
+            R"(</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>)");
+  };
+  auto second = [](const std::string& document, int length) {
+    officev1::StreamOptions options;
+    options.add_redact_spans()->set_char_end(length);
+    return run_text(paragraphs_of(events_of("docx", document, "all-but-pages", options)).at(1));
+  };
+  const std::string full = second(nested("", " \\w", "b1.x1"), 1);
+  require(full.starts_with("█1") && !full.contains("b"), "a parent's label in a full number is hidden, got: " + full);
+  const std::string partly = second(nested(words("section "), " \\w", "b1.x1"), 9);
+  require(partly.starts_with("█████████1"), "a hidden text that ends in a number is hidden, got: " + partly);
+
+  // Only the characters of the labels in Symbol tell a reference apart.
+  const std::string plain_child = second(nested("", " \\n", "x1"), 1);
+  require(plain_child == "x1", "a reference to a label in another font stays, got: " + plain_child);
+
+  // The mark of a paragraph can take the font from a character style.
+  hidden("a list label with a style on its paragraph's mark", "docx",
+         numbered_document("abg", "", R"(<w:rPr><w:rStyle w:val="CS"/></w:rPr>)", "",
+                           R"(<w:style w:type="character" w:styleId="CS"><w:name w:val="CS"/>)" + std::string(kSymbolLook) + "</w:style>"));
+
   // The mark of a note cannot be rewritten in place.
   require(hide("docx", noted(kSymbolLook)).refused, "a note's mark in the Symbol font is found");
   stays("a note's mark", "docx", noted(""));
@@ -538,14 +580,20 @@ void verify_redaction_of_symbol_text_beside_the_text() {
   };
   require(hide("docx", styled(kSymbolLook)).refused, "a note's mark in a style of the Symbol font is found");
   stays("a note's mark in a style", "docx", styled(""));
-  auto cited = [](const std::string& styles) {
+  auto cited = [](const std::string& styles, const std::string& kind = "footnote",
+                  const std::string& endnotes = "") {
     return symbol_text_document(std::string(kSymbolWords) +
-        R"(<text:p>text<text:note text:note-class="footnote"><text:note-citation text:label="abg">abg</text:note-citation><text:note-body><text:p>below</text:p></text:note-body></text:note></text:p>)",
-        "<text:notes-configuration text:note-class=\"footnote\"" + styles + "/>");
+        "<text:p>text<text:note text:note-class=\"" + kind + R"("><text:note-citation text:label="abg">abg</text:note-citation><text:note-body><text:p>below</text:p></text:note-body></text:note></text:p>)",
+        "<text:notes-configuration text:note-class=\"footnote\"" + styles + "/>" + endnotes);
   };
   require(hide("fodt", cited(" text:citation-body-style-name=\"S\"")).refused, "a mark in the text in the Symbol font is found");
   require(hide("fodt", cited(" text:citation-style-name=\"S\"")).refused, "a mark at the note in the Symbol font is found");
   stays("a note's label", "fodt", cited(""));
+  // Footnotes and endnotes have settings of their own.
+  const std::string endnotes = R"(<text:notes-configuration text:note-class="endnote" text:citation-style-name="S"/>)";
+  require(hide("fodt", cited("", "endnote", endnotes)).refused, "an endnote's mark in the Symbol font is found");
+  stays("a footnote's label beside such endnotes", "fodt", cited("", "footnote", endnotes));
+  stays("an endnote's label beside such footnotes", "fodt", cited(" text:citation-style-name=\"S\"", "endnote"));
 
   auto ruby = [](const std::string& look) {
     return word_document("<w:p>" + set_in("Symbol", "abg") + "</w:p><w:p>" + words("x ") +
@@ -579,6 +627,36 @@ void verify_redaction_of_symbol_text_beside_the_text() {
   stays("a series beside an axis in the Symbol font", "fodt", charted_document("plain", "symbol", "Sales", "Q1", "abg"));
   stays("a category beside a legend in the Symbol font", "fodt",
         charted_document("plain", "plain", "Sales", "abg", "S", "symbol"));
+
+  auto changed = [](std::string document, const std::string& from, const std::string& to) {
+    require(document.contains(from), "the chart has " + from);
+    for (size_t at = 0; (at = document.find(from, at)) != std::string::npos; at += to.size()) document.replace(at, from.size(), to);
+    return document;
+  };
+  // The legend of a pie lists its categories, and not the name of the series.
+  for (const char* kind : {"chart:circle", "chart:ring"}) {
+    // The series of a ring is a circle's.
+    auto pie = [&changed, kind](const std::string& document) {
+      const std::string series = R"(local-table.B1" chart:class=")";
+      return changed(changed(document, series + "chart:bar", series + "chart:circle"), "chart:class=\"chart:bar\"",
+                     "chart:class=\"" + std::string(kind) + "\"");
+    };
+    require(hide("fodt", pie(charted_document("plain", "plain", "Sales", "abg", "S", "symbol"))).refused,
+            "a category in a pie's legend in the Symbol font is found");
+    stays("a series beside a pie's legend in the Symbol font", "fodt",
+          pie(charted_document("plain", "plain", "abg", "Q1", "abg", "symbol")));
+  }
+  // A point can have a font of its own for its label.
+  auto labelled = [&changed](const std::string& series, const std::string& point) {
+    std::string document = changed(charted_document("plain", "plain", "Sales", "abg"), "</office:automatic-styles><office:body><office:chart>",
+        R"(<style:style style:name="symbol-label" style:family="chart"><style:chart-properties chart:data-label-text="true"/><style:text-properties style:font-name="Symbol" fo:font-family="Symbol" fo:font-size="12pt"/></style:style><style:style style:name="plain-label" style:family="chart"><style:chart-properties chart:data-label-text="true"/><style:text-properties style:font-name="Liberation Sans" fo:font-family="Liberation Sans" fo:font-size="12pt"/></style:style></office:automatic-styles><office:body><office:chart>)");
+    return changed(document, R"(chart:label-cell-address="local-table.B1" chart:class="chart:bar"/>)",
+                   R"(chart:label-cell-address="local-table.B1" chart:class="chart:bar" chart:style-name=")" + series + "\">" + point + "</chart:series>");
+  };
+  require(hide("fodt", labelled("symbol-label", "")).refused, "a data label in the Symbol font is found");
+  require(hide("fodt", labelled("plain-label", R"(<chart:data-point chart:style-name="symbol-label"/>)")).refused,
+          "a point's label in the Symbol font is found");
+  stays("a point's label", "fodt", labelled("symbol-label", R"(<chart:data-point chart:style-name="plain-label"/>)"));
 }
 
 // Overlapping bookmarks repeat each other's text; each is still known.
