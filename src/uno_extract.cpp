@@ -6410,7 +6410,8 @@ void rewrite_segment(const TextSegment& segment, const Intervals& local,
 // office core hands most rule sets out as copies, so the caller then sets
 // the rules back where they came from. in_symbol tells whether the paragraph
 // shows its label, on its_level, in the Symbol font. The font of a level's own
-// style goes before that.
+// style goes before that. A reference to the paragraph can print the labels of
+// the levels above it as well, also of those that no paragraph is on.
 bool redact_numbering_levels(const Reference<css::container::XIndexReplace>& rules,
                              const rtl::OUString& list, const std::string& region, RedactWalk& walk,
                              bool in_symbol = false, sal_Int32 its_level = -1) {
@@ -6422,7 +6423,7 @@ bool redact_numbering_levels(const Reference<css::container::XIndexReplace>& rul
     if (!(rules->getByIndex(level) >>= entries)) continue;
     const bool level_in_symbol =
         level_in_symbol_font(entries, in_symbol && level == its_level, walk.character_styles);
-    if (level_in_symbol && level == its_level) walk.repeats.add_label(list, level);
+    if (level_in_symbol && level <= its_level) walk.repeats.add_label(list, level);
     std::vector<css::beans::PropertyValue> rewritten;
     for (const css::beans::PropertyValue& entry : entries) {
       if (entry.Name != "Prefix" && entry.Name != "Suffix"

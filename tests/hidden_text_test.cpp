@@ -527,6 +527,14 @@ void verify_redaction_of_symbol_text_beside_the_text() {
     const std::string other = see(referred("", part));
     require(other == "see abg1)", "a reference to a label in another font stays, got: " + other);
   }
+  // Another reference can repeat the text that such a reference is in.
+  auto repeated = [](const std::string& look) {
+    return numbered_document("abg", look, "",
+                             R"(<w:p><w:bookmarkStart w:id="2" w:name="outer"/>)" + reference_in("Liberation Sans", "abg1)", "mark", " \\r") +
+                                 R"(<w:bookmarkEnd w:id="2"/></w:p><w:p>)" + words("see ") + reference_in("Liberation Sans", "abg1)", "outer") + "</w:p>");
+  };
+  const std::string outer = see(repeated(kSymbolLook));
+  require(outer == "see ███1)", "a reference to a reference to a hidden label is hidden, got: " + outer);
 
   // A list names the numbers it prints by the level, and such a name is no text.
   officev1::StreamOptions digit;
@@ -542,7 +550,7 @@ void verify_redaction_of_symbol_text_beside_the_text() {
   // The number of an item can have the labels of those it is nested under in
   // it, wherever they stand, and the reference can stand before them all. A
   // hidden text can start before the reference.
-  auto nested = [](const std::string& before, const std::string& part, const std::string& printed) {
+  auto nested = [](const std::string& before, const std::string& part, const std::string& printed, bool parent = true) {
     const auto item = [](int list, int level, const std::string& text) {
       return "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"" + std::to_string(level) + "\"/><w:numId w:val=\"" + std::to_string(list) +
              "\"/></w:numPr></w:pPr>" + text + "</w:p>";
@@ -554,7 +562,7 @@ void verify_redaction_of_symbol_text_beside_the_text() {
     const std::string plain = R"(<w:rPr><w:rFonts w:ascii="Liberation Sans" w:hAnsi="Liberation Sans"/></w:rPr>)";
     return word_document(
         "<w:p>" + before + set_in("Symbol", "b") + "</w:p><w:p>" + before + reference_in("Liberation Sans", printed, "mark", part) +
-            "</w:p>" + item(1, 0, words("parent")) + item(2, 0, words("other")) + R"(<w:tbl><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>)" +
+            "</w:p>" + (parent ? item(1, 0, words("parent")) : "") + item(2, 0, words("other")) + R"(<w:tbl><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>)" +
             item(1, 1, "<w:bookmarkStart w:id=\"1\" w:name=\"mark\"/>" + words("child") + "<w:bookmarkEnd w:id=\"1\"/>") +
             "</w:tc></w:tr></w:tbl><w:p/>",
         "<w:abstractNum w:abstractNumId=\"0\">" + level(0, "b%1.", kSymbolLook) + level(1, "x%2", plain) +
@@ -568,6 +576,9 @@ void verify_redaction_of_symbol_text_beside_the_text() {
   };
   const std::string full = second(nested("", " \\w", "b1.x1"), 1);
   require(full.starts_with("█1") && !full.contains("b"), "a parent's label in a full number is hidden, got: " + full);
+  // Also when no paragraph is on the parent's level.
+  const std::string alone = second(nested("", " \\w", "b1.x1", false), 1);
+  require(alone.starts_with("█1") && !alone.contains("b"), "an unused parent's label in a full number is hidden, got: " + alone);
   const std::string partly = second(nested(words("section "), " \\w", "b1.x1"), 9);
   require(partly.starts_with("█████████1"), "a hidden text that ends in a number is hidden, got: " + partly);
 
