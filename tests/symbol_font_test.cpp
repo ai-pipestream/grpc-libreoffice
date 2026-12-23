@@ -33,6 +33,7 @@ int main() {
   reads("", "");
   reads("abcABC", "αβχΑΒΧ");
   reads("\uF061\uF0B7", "α•");
+  reads("\u00D6`", "√‾");
   reads("\u00A3 \u00B3", "≤ ≥");
   // Digits and shared punctuation keep their meaning.
   reads("0129 (+)", "0129 (+)");

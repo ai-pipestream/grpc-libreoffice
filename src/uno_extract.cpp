@@ -4127,13 +4127,12 @@ bool emit_calc_content(
               // Annotation text is guaranteed through XSimpleText, not
               // XText.
               Reference<css::text::XSimpleText> text(annotation, UNO_QUERY);
-              if (text.is()) comment->set_text(utf8(text->getString()));
+              if (text.is()) comment->set_text(shown_annotation(text));
               // A note imported from a file keeps its text as init data
               // until its caption exists, and the kit never builds the
               // caption, so the annotation reads empty. The annotation
-              // shape builds it, and reads the same text the file holds. Only
-              // the shape knows the fonts of the text.
-              if (symbol_text(comment->text()) != comment->text() || comment->text().empty()) {
+              // shape builds it, and reads the same text the file holds.
+              if (comment->text().empty()) {
                 Reference<css::sheet::XSheetAnnotationShapeSupplier> shapes(
                     annotation, UNO_QUERY);
                 Reference<css::text::XSimpleText> caption(
@@ -6081,8 +6080,11 @@ struct RedactWalk {
   Mode mode = Mode::kReplace;
   std::vector<CodePoints> pieces;
   // The codes stored for hidden text in the Symbol font. They read as other
-  // text anywhere else, so they count only where a field repeats such text.
+  // text anywhere else, so they count only where a cross-reference could
+  // repeat such text and its target is not known.
   std::vector<CodePoints> stored_pieces;
+  // The document's bookmarked texts before the rewrite.
+  std::map<std::string, BookmarkedText> bookmarks;
   Warner* warner = nullptr;
   // The first refusal; every walk unwinds once it is set. It names the
   // region, never the text found there.
@@ -6221,8 +6223,11 @@ struct TextSegment {
   // is a secret.
   CodePoints text;
   CodePoints stored;
-  // A cross-reference, which repeats text that can stand in another font.
-  bool repeats = false;
+  // What the text stands for: a cross-reference repeats the codes of its
+  // target, and what those show there is what it repeats.
+  CodePoints meant;
+  // A cross-reference whose target was not found, or prints otherwise.
+  bool unresolved = false;
   // A hyperlink field whose target carries a piece: it is replaced by its
   // visible text whether or not that text is covered, and the link goes.
   bool drop_link = false;
@@ -6321,8 +6326,8 @@ void collect_segments(const Reference<css::container::XEnumerationAccess>& porti
     }
     if (type == "Text") {
       const rtl::OUString stored = range->getString();
-      out->push_back({range, props, false, code_points(oustring(in_its_font(utf8(stored), props))),
-                      code_points(stored)});
+      const CodePoints shown = code_points(oustring(in_its_font(utf8(stored), props)));
+      out->push_back({range, props, false, shown, code_points(stored), shown});
     } else if (type == "TextField") {
       // The same text fill_field_run puts in the annotation space.
       const Reference<css::text::XTextField> field = portion_field(props);
@@ -6330,9 +6335,14 @@ void collect_segments(const Reference<css::container::XEnumerationAccess>& porti
           field_result(range, field, field.is() ? text_field_code(field) : std::string());
       const bool drop_link =
           field.is() && link_field_carries_piece(field, region, walk);
-      out->push_back({range, props, true, code_points(oustring(in_its_font(stored, props))),
-                      code_points(oustring(stored)),
-                      field.is() && text_field_code(field) == "GetReference", drop_link});
+      const CodePoints shown = code_points(oustring(in_its_font(stored, props)));
+      TextSegment segment{range, props, true, shown, code_points(oustring(stored)), shown, false, drop_link};
+      if (field.is() && text_field_code(field) == "GetReference") {
+        const auto target = walk.bookmarks.find(text_field_target(field));
+        segment.unresolved = target == walk.bookmarks.end() || target->second.stored != stored;
+        if (!segment.unresolved) segment.meant = code_points(oustring(target->second.shown));
+      }
+      out->push_back(std::move(segment));
     } else if (nests_portions(type)) {
       Reference<css::uno::XInterface> nested;
       props->getPropertyValue(type) >>= nested;
@@ -6403,7 +6413,9 @@ void blacken(const Reference<css::beans::XPropertySet>& props) {
 // keeps the formatting of the characters it leaves alone. A field, or a
 // portion holding characters outside the BMP (where Writer's cursors step
 // by code point and the drawing text's by UTF-16 unit), is replaced whole.
-void rewrite_segment(const TextSegment& segment, const Intervals& local,
+// joined says that the segment before is one of those: its range would grow
+// over glyphs put in at its end, so they go in after the first character.
+void rewrite_segment(const TextSegment& segment, const Intervals& local, bool joined,
                      const std::string& region, RedactWalk& walk) {
   try {
     const bool bmp = std::ranges::all_of(
@@ -6413,10 +6425,15 @@ void rewrite_segment(const TextSegment& segment, const Intervals& local,
       for (auto it = local.rbegin(); it != local.rend(); ++it) {
         Reference<css::text::XTextCursor> cursor =
             text->createTextCursorByRange(segment.range->getStart());
-        step_right(cursor, it->first, false);
-        step_right(cursor, it->second - it->first, true);
+        const size_t kept = joined && it->first == 0 ? 1 : 0;
+        step_right(cursor, it->first + kept, false);
+        step_right(cursor, it->second - it->first - kept, true);
         cursor->setString(glyphs(it->second - it->first));
         blacken(Reference<css::beans::XPropertySet>(cursor, UNO_QUERY));
+        if (kept == 0) continue;
+        cursor->gotoRange(segment.range->getStart(), false);
+        step_right(cursor, 1, true);
+        cursor->setString(rtl::OUString());
       }
       return;
     }
@@ -6505,16 +6522,26 @@ void redact_paragraph(const Reference<css::container::XEnumerationAccess>& parag
   if (walk.refused()) return;
   CodePoints joined;
   CodePoints stored;
-  CodePoints repeated;
+  CodePoints meant;
+  Intervals unresolved;
   std::vector<size_t> starts;
   for (const TextSegment& segment : segments) {
     starts.push_back(joined.size());
     joined += segment.text;
     stored += segment.stored;
-    repeated += segment.repeats ? segment.stored : CodePoints(segment.text.size(), U'\0');
+    meant += segment.meant;
+    if (segment.unresolved) unresolved.emplace_back(starts.back(), joined.size());
   }
   Intervals intervals = covered_by_either(joined, stored, walk.pieces);
-  intervals.append_range(covered_intervals(repeated, walk.stored_pieces));
+  if (meant != joined) intervals.append_range(covered_intervals(meant, walk.pieces));
+  // A hidden text can start before the reference that repeats a part of it.
+  for (const auto& found : covered_intervals(stored, walk.stored_pieces)) {
+    if (std::ranges::any_of(unresolved, [&found](const auto& reference) {
+          return found.first < reference.second && reference.first < found.second;
+        })) {
+      intervals.push_back(found);
+    }
+  }
   intervals = merged(std::move(intervals));
   const bool links_to_drop =
       std::ranges::any_of(segments, &TextSegment::drop_link);
@@ -6533,7 +6560,7 @@ void redact_paragraph(const Reference<css::container::XEnumerationAccess>& parag
       if (lo < hi) local.emplace_back(lo - begin, hi - begin);
     }
     if (!local.empty() || segments[s].drop_link) {
-      rewrite_segment(segments[s], local, region, walk);
+      rewrite_segment(segments[s], local, s > 0 && segments[s - 1].field, region, walk);
     }
   }
 }
@@ -7391,6 +7418,7 @@ void inspect_embedded_model(const Reference<css::frame::XModel>& inner,
   RedactWalk look{.mode = RedactWalk::Mode::kVerify,
                   .pieces = host.pieces,
                   .stored_pieces = host.stored_pieces,
+                  .bookmarks = {},
                   .warner = host.warner,
                   .refusal = {},
                   .ole_depth = -1};
@@ -7647,6 +7675,7 @@ RedactionResult apply_redaction(const RenderOptions& options,
     RedactWalk rewrite{.mode = RedactWalk::Mode::kReplace,
                        .pieces = pieces,
                        .stored_pieces = stored_pieces,
+                       .bookmarks = bookmarked_texts(text_doc),
                        .warner = &warner,
                        .refusal = {},
                        .ole_depth = -1};
@@ -7658,6 +7687,7 @@ RedactionResult apply_redaction(const RenderOptions& options,
     RedactWalk verify{.mode = RedactWalk::Mode::kVerify,
                       .pieces = pieces,
                       .stored_pieces = stored_pieces,
+                      .bookmarks = std::move(rewrite.bookmarks),
                       .warner = &warner,
                       .refusal = {},
                       .ole_depth = -1};

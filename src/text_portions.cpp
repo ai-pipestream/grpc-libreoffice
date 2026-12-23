@@ -1,10 +1,15 @@
 #include "text_portions.h"
 
 #include <com/sun/star/container/XEnumeration.hpp>
+#include <com/sun/star/container/XIndexAccess.hpp>
+#include <com/sun/star/container/XNamed.hpp>
 #include <com/sun/star/lang/XServiceInfo.hpp>
 #include <com/sun/star/table/XCell.hpp>
 #include <com/sun/star/text/FilenameDisplayFormat.hpp>
+#include <com/sun/star/text/XBookmarksSupplier.hpp>
 #include <com/sun/star/text/XFootnote.hpp>
+#include <com/sun/star/text/XTextContent.hpp>
+#include <com/sun/star/text/XTextCursor.hpp>
 #include <com/sun/star/text/XTextTable.hpp>
 
 #include "symbol_font.h"
@@ -228,6 +233,14 @@ std::string shown_text(std::string stored,
   return stored;
 }
 
+std::string shown_annotation(const Reference<css::text::XSimpleText>& annotation) {
+  const std::string stored = utf8(annotation->getString());
+  if (symbol_text(stored) == stored) return stored;
+  const Reference<css::text::XTextCursor> cursor = annotation->createTextCursor();
+  return shown_text(stored, Reference<css::container::XEnumerationAccess>(
+                                cursor.is() ? cursor->getText() : nullptr, UNO_QUERY));
+}
+
 std::string shown_comment(const Reference<css::beans::XPropertySet>& props) {
   rtl::OUString content;
   props->getPropertyValue("Content") >>= content;
@@ -244,6 +257,34 @@ std::string plain_paragraph_text(
 std::string stored_paragraph_text(
     const Reference<css::container::XEnumerationAccess>& paragraph) {
   return text_of_portions(paragraph, false, 0);
+}
+
+std::map<std::string, BookmarkedText> bookmarked_texts(
+    const Reference<css::uno::XInterface>& document) {
+  std::map<std::string, BookmarkedText> texts;
+  Reference<css::text::XBookmarksSupplier> supplier(document, UNO_QUERY);
+  if (!supplier.is()) return texts;
+  Reference<css::container::XIndexAccess> bookmarks(supplier->getBookmarks(), UNO_QUERY);
+  for (sal_Int32 i = 0; bookmarks.is() && i < bookmarks->getCount(); i++) {
+    Reference<css::text::XTextContent> bookmark(bookmarks->getByIndex(i), UNO_QUERY);
+    Reference<css::container::XNamed> named(bookmark, UNO_QUERY);
+    if (!named.is()) continue;
+    const Reference<css::text::XTextRange> anchor = bookmark->getAnchor();
+    // A cursor over the bookmark lists the portions in it, cut at its ends.
+    Reference<css::container::XEnumerationAccess> covered(
+        anchor->getText()->createTextCursorByRange(anchor), UNO_QUERY);
+    if (!covered.is()) continue;
+    BookmarkedText text;
+    Reference<css::container::XEnumeration> paragraphs = covered->createEnumeration();
+    while (paragraphs->hasMoreElements()) {
+      Reference<css::container::XEnumerationAccess> paragraph(paragraphs->nextElement(), UNO_QUERY);
+      if (!paragraph.is()) continue;
+      text.shown += plain_paragraph_text(paragraph);
+      text.stored += stored_paragraph_text(paragraph);
+    }
+    texts.emplace(utf8(named->getName()), std::move(text));
+  }
+  return texts;
 }
 
 }  // namespace grlibre

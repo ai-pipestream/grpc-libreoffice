@@ -2,10 +2,12 @@
 // print, and the text the office core nests in a portion of its own.
 #pragma once
 
+#include <map>
 #include <string>
 
 #include <com/sun/star/beans/XPropertySet.hpp>
 #include <com/sun/star/container/XEnumerationAccess.hpp>
+#include <com/sun/star/text/XSimpleText.hpp>
 #include <com/sun/star/text/XTextField.hpp>
 #include <com/sun/star/text/XTextRange.hpp>
 #include <com/sun/star/uno/Reference.hxx>
@@ -55,6 +57,10 @@ std::string shown_text(const css::uno::Reference<Text>& text) {
   return shown_text(css::uno::Reference<css::text::XTextRange>(text.get()));
 }
 
+// The text of a sheet's comment. Its paragraphs are those of the text its
+// cursor stands in; the comment itself does not list them.
+std::string shown_annotation(const css::uno::Reference<css::text::XSimpleText>& annotation);
+
 // The text of a comment in a text document, as its fonts show it; props are
 // those of its field.
 std::string shown_comment(const css::uno::Reference<css::beans::XPropertySet>& props);
@@ -86,5 +92,15 @@ std::string plain_paragraph_text(
 // font shows for them. Both have the same number of code points.
 std::string stored_paragraph_text(
     const css::uno::Reference<css::container::XEnumerationAccess>& paragraph);
+
+// The text of each bookmark of a document by the bookmark's name, as its
+// fonts show it and as it is stored. A cross-reference to the bookmark
+// repeats the stored text in a font of its own.
+struct BookmarkedText {
+  std::string shown;
+  std::string stored;
+};
+std::map<std::string, BookmarkedText> bookmarked_texts(
+    const css::uno::Reference<css::uno::XInterface>& document);
 
 }  // namespace grlibre

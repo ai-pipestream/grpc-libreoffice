@@ -322,6 +322,30 @@ void verify_redaction_of_symbol_text() {
                       "</w:p>",
                   0, 6),
          "|██████|see ██████ and ██████");
+  // A hidden text that is only partly in the field: its other letters stand
+  // before the field and after it.
+  expect("a hidden text that starts before the field and ends after it",
+         redacted("<w:p>" + words("TGF-") + "<w:bookmarkStart w:id=\"1\" w:name=\"mark\"/>" +
+                      set_in("Symbol", "b") + "<w:bookmarkEnd w:id=\"1\"/>" + words(" trial began") +
+                      "</w:p><w:p>" + words("The TGF-") + reference_in("Liberation Sans", "b") +
+                      words(" trial ended, and a TGF-b trial") + "</w:p>",
+                  0, 11),
+         "|███████████ began|The ███████████ ended, and a TGF-b trial");
+  // A reference to other text that is stored with the same codes stays, and
+  // so does the Latin letter beside a hidden one that a reference repeats.
+  auto marked = [](const std::string& name, const std::string& runs) {
+    return "<w:bookmarkStart w:id=\"1\" w:name=\"" + name + "\"/>" + runs + "<w:bookmarkEnd w:id=\"1\"/>";
+  };
+  expect("a reference to a text that is not hidden",
+         redacted("<w:p>" + set_in("Symbol", "a") + "</w:p><w:p>" + marked("mark", words("Table a")) +
+                      "</w:p><w:p>" + words("see ") + reference_in("Liberation Sans", "Table a") + "</w:p>",
+                  0, 1),
+         "|█|Table a|see Table a");
+  expect("a reference to a hidden letter among others",
+         redacted("<w:p>" + marked("mark", set_in("Symbol", "a") + words(" as Table a")) + "</w:p><w:p>" +
+                      reference_in("Liberation Sans", "a as Table a") + "</w:p>",
+                  0, 1),
+         "|█ as Table a|█ as Table a");
   const std::string table =
       R"(<w:tbl><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr><w:p>)" +
       symbols + "</w:p></w:tc></w:tr></w:tbl>";
