@@ -1209,9 +1209,11 @@ class MarkerCollector {
     // Rich content when the field exposes its text; the plain Content
     // string already carries the content either way.
     Reference<css::text::XText> rich_text(field, UNO_QUERY);
+    if (!rich_text.is()) props->getPropertyValue("TextRange") >>= rich_text;
     if (rich_text.is()) {
       Reference<css::container::XEnumerationAccess> access(rich_text, UNO_QUERY);
       if (access.is()) {
+        out->set_text(shown_text(out->text(), access));
         Reference<css::container::XEnumeration> paragraphs =
             access->createEnumeration();
         while (paragraphs->hasMoreElements()) {
@@ -1897,7 +1899,7 @@ void fill_field_run(const Reference<css::text::XTextRange>& range,
   std::string code = field.is() ? text_field_code(field) : std::string();
   std::string resolved;
   try {
-    resolved = field_result(range, field, code);
+    resolved = in_its_font(field_result(range, field, code), props);
   } catch (const css::uno::Exception& error) {
     warner.warn(label + " field presentation query failed", error);
   }
@@ -1938,6 +1940,7 @@ void fill_runs(const Reference<css::container::XEnumerationAccess>& paragraph,
                int64_t* offset, MarkerCollector* marks, Warner& warner, int depth) {
   Reference<css::container::XEnumeration> portions = paragraph->createEnumeration();
   int portion_index = 0;
+  bool beside_nested = depth > 0;
   while (portions->hasMoreElements()) {
     css::uno::Any element = portions->nextElement();
     portion_index++;
@@ -1954,6 +1957,7 @@ void fill_runs(const Reference<css::container::XEnumerationAccess>& paragraph,
         }
         if (nests_portions(portion_type)) {
           const auto inner = nested_portions(portion_type, props);
+          beside_nested = true;
           if (inner.is() && depth < kMaxPortionNesting) {
             fill_runs(inner, label, runs, offset, marks, warner, depth + 1);
           } else {
@@ -1971,6 +1975,8 @@ void fill_runs(const Reference<css::container::XEnumerationAccess>& paragraph,
         throw css::uno::RuntimeException(
             oustring("test fault: the portion stopped answering"));
       }
+      // The office core puts empty portions around the marks of a control.
+      if (beside_nested && range->getString().isEmpty()) continue;
       officev1::TextRun* run = runs->Add();
       run->set_text(utf8(range->getString()));
       int64_t length = codepoints(run->text());
@@ -2259,7 +2265,7 @@ bool emit_table(const Reference<css::text::XTextTable>& table, int32_t index,
       cell_out->set_row(row);
       cell_out->set_column(column);
       cell_out->set_name(cell_name);
-      cell_out->set_text(utf8(cell->getString()));
+      cell_out->set_text(shown_text(cell));
       cell_out->set_row_span(1);
       cell_out->set_column_span(1);
       Reference<css::beans::XPropertySet> cell_props(cell, UNO_QUERY);
@@ -2875,7 +2881,7 @@ bool emit_writer_shapes(const Reference<css::container::XIndexAccess>& shapes,
     if (!text.is()) continue;
     std::string content_text;
     try {
-      content_text = utf8(text->getString());
+      content_text = shown_text(text);
     } catch (const css::uno::Exception& error) {
       warner.warn(label + " text query failed", error);
       continue;
@@ -3309,7 +3315,7 @@ bool fill_slide_table(const Reference<css::beans::XPropertySet>& props,
         out_cell->set_column_span(
             merge.is() ? std::max<int32_t>(1, merge->getColumnSpan()) : 1);
         Reference<css::text::XText> text(cell, UNO_QUERY);
-        if (text.is()) out_cell->set_text(utf8(text->getString()));
+        if (text.is()) out_cell->set_text(shown_text(text));
       }
     }
   } catch (const css::uno::Exception& error) {
@@ -3507,7 +3513,7 @@ bool emit_slide_annotations(const Reference<css::drawing::XDrawPage>& slide,
       out->mutable_anchor()->set_y(
           hundredth_mm_to_twips(static_cast<long>(position.Y * 100.0)));
       Reference<css::text::XText> text(annotation->getTextRange());
-      if (text.is()) out->set_text(utf8(text->getString()));
+      if (text.is()) out->set_text(shown_text(text));
       if (!emit_fn(event)) return false;
     }
   } catch (const css::uno::Exception& error) {
@@ -4007,9 +4013,11 @@ bool emit_calc_content(
               out_cell->set_number(cell->getValue());
             }
             Reference<css::text::XText> text(cell, UNO_QUERY);
-            if (text.is()) out_cell->set_display(utf8(text->getString()));
             sal_Int32 key = 0;
             Reference<css::beans::XPropertySet> cell_props(cell, UNO_QUERY);
+            if (text.is()) {
+              out_cell->set_display(in_its_font(utf8(text->getString()), cell_props));
+            }
             if (cell_props.is()) {
               cell_props->getPropertyValue("NumberFormat") >>= key;
             }
@@ -4123,7 +4131,7 @@ bool emit_calc_content(
               // Annotation text is guaranteed through XSimpleText, not
               // XText.
               Reference<css::text::XSimpleText> text(annotation, UNO_QUERY);
-              if (text.is()) comment->set_text(utf8(text->getString()));
+              if (text.is()) comment->set_text(shown_text(text));
               // A note imported from a file keeps its text as init data
               // until its caption exists, and the kit never builds the
               // caption, so the annotation reads empty. The annotation
@@ -4134,7 +4142,7 @@ bool emit_calc_content(
                 Reference<css::text::XSimpleText> caption(
                     shapes.is() ? shapes->getAnnotationShape() : nullptr,
                     UNO_QUERY);
-                if (caption.is()) comment->set_text(utf8(caption->getString()));
+                if (caption.is()) comment->set_text(shown_text(caption));
               }
               if (!emit_fn(comment_event)) return false;
             }
@@ -4524,7 +4532,10 @@ void fill_inner_sheets(
           officev1::TableCellData* out_cell = table->add_cells();
           out_cell->set_row(r - used.StartRow);
           out_cell->set_column(c - used.StartColumn);
-          if (text.is()) out_cell->set_text(utf8(text->getString()));
+          const Reference<css::beans::XPropertySet> cell_props(cell, UNO_QUERY);
+          if (text.is()) {
+            out_cell->set_text(in_its_font(utf8(text->getString()), cell_props));
+          }
         }
       }
       if (table->cells_size() == 0) continue;
@@ -5555,6 +5566,45 @@ struct FieldmarkResult {
   std::string value;
 };
 
+// Reads the portions from the start mark of the fieldmark name to its end
+// mark, going into the portions that nest others. inside says whether the
+// start mark was met. Returns whether the end mark was.
+bool walk_fieldmark(const Reference<css::container::XEnumerationAccess>& portions,
+                    const rtl::OUString& name, int depth, bool* inside,
+                    FieldmarkResult* result) {
+  const Reference<css::container::XEnumeration> each = portions->createEnumeration();
+  while (each->hasMoreElements()) {
+    const Reference<css::text::XTextRange> range(each->nextElement(), UNO_QUERY);
+    const Reference<css::beans::XPropertySet> props(range, UNO_QUERY);
+    if (!range.is() || !props.is()) continue;
+    rtl::OUString type;
+    props->getPropertyValue("TextPortionType") >>= type;
+    if (nests_portions(type) && depth < kMaxPortionNesting) {
+      if (*inside && !result->start.is()) result->start = range->getStart();
+      const auto inner = nested_portions(type, props);
+      if (inner.is() && walk_fieldmark(inner, name, depth + 1, inside, result)) return true;
+    } else if (!*inside) {
+      if (type != "TextFieldStart") continue;
+      Reference<css::container::XNamed> mark;
+      props->getPropertyValue("Bookmark") >>= mark;
+      *inside = mark.is() && mark->getName() == name;
+    } else if (type == "TextFieldSeparator") {
+      // What came before the separator is the field's command.
+      result->start.clear();
+      result->value.clear();
+    } else if (type == "TextFieldEnd") {
+      result->end = range->getStart();
+      if (!result->start.is()) result->start = result->end;
+      result->found = true;
+      return true;
+    } else if (type == "Text") {
+      if (!result->start.is()) result->start = range->getStart();
+      result->value += utf8(range->getString());
+    }
+  }
+  return false;
+}
+
 FieldmarkResult locate_fieldmark_result(
     const Reference<css::text::XFormField>& fieldmark) {
   FieldmarkResult result;
@@ -5579,38 +5629,7 @@ FieldmarkResult locate_fieldmark_result(
   while (paragraph_it.is() && paragraph_it->hasMoreElements()) {
     Reference<css::container::XEnumerationAccess> portions(
         paragraph_it->nextElement(), UNO_QUERY);
-    if (!portions.is()) continue;
-    Reference<css::container::XEnumeration> portion_it =
-        portions->createEnumeration();
-    while (portion_it.is() && portion_it->hasMoreElements()) {
-      Reference<css::text::XTextRange> range(portion_it->nextElement(),
-                                             UNO_QUERY);
-      Reference<css::beans::XPropertySet> props(range, UNO_QUERY);
-      if (!range.is() || !props.is()) continue;
-      rtl::OUString type;
-      props->getPropertyValue("TextPortionType") >>= type;
-      if (!inside) {
-        if (type != "TextFieldStart") continue;
-        Reference<css::container::XNamed> mark;
-        props->getPropertyValue("Bookmark") >>= mark;
-        if (!mark.is() || mark->getName() != name) continue;
-        inside = true;
-        continue;
-      }
-      if (type == "TextFieldSeparator") {
-        // What came before the separator is the field's command.
-        result.start.clear();
-        result.value.clear();
-      } else if (type == "TextFieldEnd") {
-        result.end = range->getStart();
-        if (!result.start.is()) result.start = result.end;
-        result.found = true;
-        return result;
-      } else if (type == "Text") {
-        if (!result.start.is()) result.start = range->getStart();
-        result.value += utf8(range->getString());
-      }
-    }
+    if (portions.is() && walk_fieldmark(portions, name, 0, &inside, &result)) break;
   }
   return result;
 }
@@ -6010,6 +6029,19 @@ bool redaction_space(char32_t c) {
       || c == 0x3000 || c == 0xFEFF;
 }
 
+Intervals merged(Intervals found) {
+  std::sort(found.begin(), found.end());
+  Intervals out;
+  for (const auto& interval : found) {
+    if (!out.empty() && interval.first <= out.back().second) {
+      out.back().second = std::max(out.back().second, interval.second);
+    } else {
+      out.push_back(interval);
+    }
+  }
+  return out;
+}
+
 // The intervals of text any piece covers, overlapping occurrences
 // included, sorted and merged.
 Intervals covered_intervals(const CodePoints& text,
@@ -6022,16 +6054,7 @@ Intervals covered_intervals(const CodePoints& text,
       found.emplace_back(at, at + piece.size());
     }
   }
-  std::sort(found.begin(), found.end());
-  Intervals merged;
-  for (const auto& interval : found) {
-    if (!merged.empty() && interval.first <= merged.back().second) {
-      merged.back().second = std::max(merged.back().second, interval.second);
-    } else {
-      merged.push_back(interval);
-    }
-  }
-  return merged;
+  return merged(std::move(found));
 }
 
 CodePoints masked(CodePoints text, const Intervals& intervals) {
@@ -6184,7 +6207,11 @@ struct TextSegment {
   Reference<css::text::XTextRange> range;
   Reference<css::beans::XPropertySet> props;
   bool field = false;
+  // The text as extraction emits it, and the character codes the document
+  // stores for it. They differ in the Symbol font, and a secret in either
+  // is a secret.
   CodePoints text;
+  CodePoints stored;
   // A hyperlink field whose target carries a piece: it is replaced by its
   // visible text whether or not that text is covered, and the link goes.
   bool drop_link = false;
@@ -6282,29 +6309,18 @@ void collect_segments(const Reference<css::container::XEnumerationAccess>& porti
       type = "Text";
     }
     if (type == "Text") {
-      const std::string own = utf8(range->getString());
-      rtl::OUString font;
-      props->getPropertyValue("CharFontName") >>= font;
-      out->push_back({range, props, false,
-                      code_points(oustring(is_symbol_font(utf8(font)) ? symbol_text(own) : own))});
+      const rtl::OUString stored = range->getString();
+      out->push_back({range, props, false, code_points(oustring(in_its_font(utf8(stored), props))),
+                      code_points(stored)});
     } else if (type == "TextField") {
       // The same text fill_field_run puts in the annotation space.
-      rtl::OUString shown = range->getString();
-      Reference<css::text::XTextField> field;
-      try {
-        props->getPropertyValue("TextField") >>= field;
-      } catch (const css::beans::UnknownPropertyException&) {
-        // Expected probe result: a field portion may not expose its field.
-      }
-      if (field.is() && text_field_code(field) == "FileName") {
-        shown = oustring(file_name_field_text(
-            Reference<css::beans::XPropertySet>(field, UNO_QUERY)));
-      } else if (shown.isEmpty() && field.is()) {
-        shown = field->getPresentation(false);
-      }
+      const Reference<css::text::XTextField> field = portion_field(props);
+      const std::string stored =
+          field_result(range, field, field.is() ? text_field_code(field) : std::string());
       const bool drop_link =
           field.is() && link_field_carries_piece(field, region, walk);
-      out->push_back({range, props, true, code_points(shown), drop_link});
+      out->push_back({range, props, true, code_points(oustring(in_its_font(stored, props))),
+                      code_points(oustring(stored)), drop_link});
     } else if (nests_portions(type)) {
       Reference<css::uno::XInterface> nested;
       props->getPropertyValue(type) >>= nested;
@@ -6379,7 +6395,7 @@ void rewrite_segment(const TextSegment& segment, const Intervals& local,
                      const std::string& region, RedactWalk& walk) {
   try {
     const bool bmp = std::ranges::all_of(
-        segment.text, [](char32_t c) { return c < 0x10000; });
+        segment.stored, [](char32_t c) { return c < 0x10000; });
     if (!segment.field && bmp) {
       Reference<css::text::XText> text = segment.range->getText();
       for (auto it = local.rbegin(); it != local.rend(); ++it) {
@@ -6392,7 +6408,7 @@ void rewrite_segment(const TextSegment& segment, const Intervals& local,
       }
       return;
     }
-    segment.range->setString(from_code_points(masked(segment.text, local)));
+    segment.range->setString(from_code_points(masked(segment.stored, local)));
   } catch (const css::uno::Exception& error) {
     // The verify walk finds whatever this left behind and refuses.
     walk.warner->warn("redaction rewrite in " + region + " failed", error);
@@ -6476,12 +6492,18 @@ void redact_paragraph(const Reference<css::container::XEnumerationAccess>& parag
   }
   if (walk.refused()) return;
   CodePoints joined;
+  CodePoints stored;
   std::vector<size_t> starts;
   for (const TextSegment& segment : segments) {
     starts.push_back(joined.size());
     joined += segment.text;
+    stored += segment.stored;
   }
   Intervals intervals = covered_intervals(joined, walk.pieces);
+  if (stored != joined) {
+    intervals.append_range(covered_intervals(stored, walk.pieces));
+    intervals = merged(std::move(intervals));
+  }
   const bool links_to_drop =
       std::ranges::any_of(segments, &TextSegment::drop_link);
   if (intervals.empty() && !links_to_drop) return;
@@ -7395,10 +7417,11 @@ void check_embedded_objects(const Reference<css::text::XTextDocument>& text_doc,
 
 // The annotation text space of a text document: each body paragraph's
 // start offset and text, built by the same fill_runs portion walk the
-// Paragraph events come from.
+// Paragraph events come from, and the character codes stored for that text.
 struct AnnotationParagraph {
   std::int64_t start = 0;
   CodePoints text;
+  CodePoints stored;
 };
 
 std::int64_t annotation_space(const Reference<css::text::XTextDocument>& text_doc,
@@ -7422,6 +7445,10 @@ std::int64_t annotation_space(const Reference<css::text::XTextDocument>& text_do
     fill_runs(paragraph, "redaction paragraph", &runs, &offset, nullptr, warner);
     for (const officev1::TextRun& run : runs) {
       out.text += code_points(oustring(run.text()));
+    }
+    out.stored = code_points(oustring(stored_paragraph_text(paragraph)));
+    if (out.stored.size() != out.text.size()) {
+      warner.lose("redaction paragraph reads differently a second time");
     }
     paragraphs->push_back(std::move(out));
     offset += 1;  // The newline after each body paragraph.
@@ -7536,16 +7563,19 @@ RedactionResult apply_redaction(const RenderOptions& options,
         const std::int64_t lo = std::max(first, paragraph.start);
         const std::int64_t hi = std::min(last, end);
         if (lo >= hi) continue;
-        CodePoints piece = paragraph.text.substr(
-            static_cast<size_t>(lo - paragraph.start), static_cast<size_t>(hi - lo));
-        while (!piece.empty() && redaction_space(piece.front())) piece.erase(0, 1);
-        while (!piece.empty() && redaction_space(piece.back())) piece.pop_back();
-        const bool glyphs_only = std::ranges::all_of(
-            piece, [](char32_t c) { return c == kRedactionGlyph; });
-        if (piece.empty() || glyphs_only || std::ranges::contains(pieces, piece)) {
-          continue;
+        // The same words may stand elsewhere as shown or as stored.
+        for (const CodePoints* form : {&paragraph.text, &paragraph.stored}) {
+          CodePoints piece = form->substr(static_cast<size_t>(lo - paragraph.start),
+                                          static_cast<size_t>(hi - lo));
+          while (!piece.empty() && redaction_space(piece.front())) piece.erase(0, 1);
+          while (!piece.empty() && redaction_space(piece.back())) piece.pop_back();
+          const bool glyphs_only = std::ranges::all_of(
+              piece, [](char32_t c) { return c == kRedactionGlyph; });
+          if (piece.empty() || glyphs_only || std::ranges::contains(pieces, piece)) {
+            continue;
+          }
+          pieces.push_back(std::move(piece));
         }
-        pieces.push_back(std::move(piece));
       }
     }
     if (pieces.empty()) return result;

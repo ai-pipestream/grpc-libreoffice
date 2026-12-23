@@ -36,6 +36,8 @@ int main() {
   reads("\u00A3 \u00B3", "≤ ≥");
   // Digits and shared punctuation keep their meaning.
   reads("0129 (+)", "0129 (+)");
+  // A soft hyphen in a word is not the arrow the font has at its code.
+  reads("a\u00ADb\uF0AD", "α\u00ADβ↑");
   // Codes the font has no character for, and text that is no code of the
   // font, stay as they are.
   reads("\t\n\u0085\uF07F", "\t\n\u0085\uF07F");

@@ -54,6 +54,8 @@ bool is_symbol_font(std::string_view font) {
 char32_t symbol_character(char32_t code) {
   const char32_t byte = code >= 0xF000 && code <= 0xF0FF ? code - 0xF000 : code;
   if (byte < 0x20 || byte > 0xFF) return code;
+  // A soft hyphen is no code of the font; its arrow is stored as U+F0AD.
+  if (code == 0x00AD) return code;
   const char16_t character = kSymbol[byte - 0x20];
   return character == 0 ? code : character;
 }

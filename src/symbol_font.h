@@ -17,7 +17,8 @@ bool is_symbol_font(std::string_view font);
 // where the font has no character of its own.
 char32_t symbol_character(char32_t code);
 
-// symbol_character over UTF-8 text. The number of code points stays.
+// symbol_character over text, which must be valid UTF-8. The number of code
+// points stays.
 std::string symbol_text(std::string_view utf8);
 
 }  // namespace grlibre

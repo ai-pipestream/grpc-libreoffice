@@ -81,7 +81,8 @@ at STANDARD plus COMMENTS):
   state, geometry); runs everywhere carry their hyperlink URL, target, and
   name, so link spans fall out of the run offsets. Text in a content control
   is text of its paragraph, and text in the Symbol font arrives as the
-  characters the font shows. Presentations emit
+  characters the font shows; in a spreadsheet cell the font of the whole cell
+  decides, not that of a part of its text. Presentations emit
   slide annotations as `Comment` events with slide-local positions; the
   marker of a comment is no shape and is not painted on the slide's image.
   Drawing documents emit `DrawingShape` events (shape type, name,

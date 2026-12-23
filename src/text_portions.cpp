@@ -2,7 +2,9 @@
 
 #include <com/sun/star/container/XEnumeration.hpp>
 #include <com/sun/star/lang/XServiceInfo.hpp>
+#include <com/sun/star/table/XCell.hpp>
 #include <com/sun/star/text/FilenameDisplayFormat.hpp>
+#include <com/sun/star/text/XTextTable.hpp>
 
 #include "symbol_font.h"
 #include "uno_extract.h"
@@ -85,6 +87,17 @@ std::string field_result(const Reference<css::text::XTextRange>& range,
   return resolved;
 }
 
+std::string in_its_font(const std::string& text,
+                        const Reference<css::beans::XPropertySet>& props) {
+  // Most text has no character the font would show as another one, and
+  // needs no look at its font.
+  std::string shown = symbol_text(text);
+  if (shown == text || !props.is()) return text;
+  rtl::OUString font;
+  props->getPropertyValue("CharFontName") >>= font;
+  return is_symbol_font(utf8(font)) ? shown : text;
+}
+
 Reference<css::text::XTextField> portion_field(
     const Reference<css::beans::XPropertySet>& props) {
   Reference<css::text::XTextField> field;
@@ -109,9 +122,10 @@ Reference<css::container::XEnumerationAccess> nested_portions(
 
 namespace {
 
-// The text of the portions, depth portions deep in their paragraph.
+// The text of the portions, depth portions deep in their paragraph: as its
+// fonts show it, or as the document stores it.
 std::string text_of_portions(
-    const Reference<css::container::XEnumerationAccess>& paragraph, int depth) {
+    const Reference<css::container::XEnumerationAccess>& paragraph, bool shown, int depth) {
   std::string text;
   const Reference<css::container::XEnumeration> portions = paragraph->createEnumeration();
   while (portions->hasMoreElements()) {
@@ -121,28 +135,96 @@ std::string text_of_portions(
     if (!range.is() || !props.is()) continue;
     rtl::OUString type;
     props->getPropertyValue("TextPortionType") >>= type;
+    std::string own;
     if (type == "Text") {
-      rtl::OUString font;
-      props->getPropertyValue("CharFontName") >>= font;
-      const std::string own = utf8(range->getString());
-      text += is_symbol_font(utf8(font)) ? symbol_text(own) : own;
+      own = utf8(range->getString());
     } else if (type == "TextField") {
       const Reference<css::text::XTextField> field = portion_field(props);
-      text += field_result(range, field,
-                           field.is() ? text_field_code(field) : std::string());
+      own = field_result(range, field, field.is() ? text_field_code(field) : std::string());
     } else if (nests_portions(type) && depth < kMaxPortionNesting) {
       const auto inner = nested_portions(type, props);
-      if (inner.is()) text += text_of_portions(inner, depth + 1);
+      if (inner.is()) text += text_of_portions(inner, shown, depth + 1);
     }
+    text += shown ? in_its_font(own, props) : own;
   }
   return text;
 }
 
 }  // namespace
 
+namespace {
+
+// Replaces what the portions print in text, from position at on. The office
+// core lists the portions in the order of the text, so each is looked for
+// after the one before it.
+void show_portions(const Reference<css::container::XEnumerationAccess>& paragraph, int depth,
+                   std::string* text, size_t* at) {
+  const Reference<css::container::XEnumeration> portions = paragraph->createEnumeration();
+  while (portions->hasMoreElements()) {
+    const css::uno::Any element = portions->nextElement();
+    const Reference<css::text::XTextRange> range(element, UNO_QUERY);
+    const Reference<css::beans::XPropertySet> props(element, UNO_QUERY);
+    if (!range.is() || !props.is()) continue;
+    rtl::OUString type;
+    props->getPropertyValue("TextPortionType") >>= type;
+    if (type == "Text" || type == "TextField") {
+      const std::string own = utf8(range->getString());
+      const size_t found = text->find(own, *at);
+      if (own.empty() || found == std::string::npos) continue;
+      const std::string shown = in_its_font(own, props);
+      text->replace(found, own.size(), shown);
+      *at = found + shown.size();
+    } else if (nests_portions(type) && depth < kMaxPortionNesting) {
+      const auto inner = nested_portions(type, props);
+      if (inner.is()) show_portions(inner, depth + 1, text, at);
+    }
+  }
+}
+
+// The same for every paragraph, and for the tables between them, whose text is
+// part of the text around them.
+void show_paragraphs(const Reference<css::container::XEnumerationAccess>& paragraphs, int depth,
+                     std::string* text, size_t* at) {
+  const Reference<css::container::XEnumeration> each = paragraphs->createEnumeration();
+  while (each->hasMoreElements()) {
+    const css::uno::Any element = each->nextElement();
+    const Reference<css::text::XTextTable> table(element, UNO_QUERY);
+    if (table.is() && depth < kMaxPortionNesting) {
+      for (const rtl::OUString& name : table->getCellNames()) {
+        const Reference<css::container::XEnumerationAccess> cell(table->getCellByName(name),
+                                                                 UNO_QUERY);
+        if (cell.is()) show_paragraphs(cell, depth + 1, text, at);
+      }
+      continue;
+    }
+    const Reference<css::container::XEnumerationAccess> paragraph(element, UNO_QUERY);
+    if (paragraph.is()) show_portions(paragraph, 0, text, at);
+  }
+}
+
+}  // namespace
+
+std::string shown_text(const Reference<css::text::XTextRange>& text) {
+  return shown_text(utf8(text->getString()),
+                    Reference<css::container::XEnumerationAccess>(text, UNO_QUERY));
+}
+
+std::string shown_text(std::string stored,
+                       const Reference<css::container::XEnumerationAccess>& paragraphs) {
+  if (!paragraphs.is() || symbol_text(stored) == stored) return stored;
+  size_t at = 0;
+  show_paragraphs(paragraphs, 0, &stored, &at);
+  return stored;
+}
+
 std::string plain_paragraph_text(
     const Reference<css::container::XEnumerationAccess>& paragraph) {
-  return text_of_portions(paragraph, 0);
+  return text_of_portions(paragraph, true, 0);
+}
+
+std::string stored_paragraph_text(
+    const Reference<css::container::XEnumerationAccess>& paragraph) {
+  return text_of_portions(paragraph, false, 0);
 }
 
 }  // namespace grlibre

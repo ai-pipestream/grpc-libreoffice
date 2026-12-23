@@ -44,6 +44,16 @@ std::string set_in(const std::string& font, const std::string& text) {
          "\"/></w:rPr><w:t>" + text + "</w:t></w:r>";
 }
 
+// A field that repeats the bookmark "mark", set in the font.
+std::string reference_in(const std::string& font, const std::string& text) {
+  const std::string look =
+      "<w:rPr><w:rFonts w:ascii=\"" + font + "\" w:hAnsi=\"" + font + "\"/></w:rPr>";
+  return "<w:r>" + look + R"(<w:fldChar w:fldCharType="begin"/></w:r><w:r>)" + look +
+         R"(<w:instrText xml:space="preserve"> REF mark </w:instrText></w:r><w:r>)" + look +
+         R"(<w:fldChar w:fldCharType="separate"/></w:r>)" + set_in(font, text) + "<w:r>" + look +
+         R"(<w:fldChar w:fldCharType="end"/></w:r>)";
+}
+
 std::vector<officev1::StreamPagesResponse> events_of(const std::string& extension,
                                                      const std::string& document,
                                                      const std::string& parts,
@@ -86,29 +96,40 @@ void verify_content_controls_are_read() {
   const std::string box =
       R"(<w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val="1"/></w14:checkbox></w:sdtPr><w:sdtContent>)" +
       words("☒") + "</w:sdtContent></w:sdt>";
+  const std::string link =
+      R"(<w:hyperlink w:anchor="top">)" + words("link") + "</w:hyperlink>";
   const auto events = events_of(
       "docx",
       word_document("<w:p>" + words("Name: ") + control(words("filled in")) + words(".") +
                     "</w:p><w:p>" + box + words(" done") + "</w:p><w:p>" +
                     control(words("outer ") + control(words("inner"))) + words(" end") +
+                    "</w:p><w:p>" + control(link) + words(" after") +
                     "</w:p><w:tbl><w:tblGrid><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"3000\"/>"
                     "</w:tblGrid><w:tr><w:tc><w:p>" +
                     words("a") + "</w:p></w:tc><w:tc><w:p>" + control(words("filled in")) +
                     "</w:p></w:tc></w:tr></w:tbl><w:p/>"),
       "all");
   const auto paragraphs = paragraphs_of(events);
-  require(paragraphs.size() >= 3, "the body paragraphs arrive");
+  require(paragraphs.size() >= 4, "the body paragraphs arrive");
   require(run_text(paragraphs[0]) == "Name: filled in.",
           "a content control's text is read, got: " + run_text(paragraphs[0]));
   require(run_text(paragraphs[1]) == "☒ done",
           "a checkbox's mark is read, got: " + run_text(paragraphs[1]));
   require(run_text(paragraphs[2]) == "outer inner end",
           "a control inside a control is read, got: " + run_text(paragraphs[2]));
+  require(run_text(paragraphs[3]) == "link after",
+          "a link in a control is read, got: " + run_text(paragraphs[3]));
   std::string cell;
   for (const auto& event : events) {
     if (event.has_table()) cell = event.table().cells(1).text();
   }
   require(cell == "filled in", "a content control in a cell is read, got: " + cell);
+
+  for (const officev1::Paragraph& paragraph : paragraphs) {
+    for (const officev1::TextRun& run : paragraph.runs()) {
+      require(!run.text().empty() || paragraph.runs_size() == 1, "a control adds no empty run");
+    }
+  }
 
   // The runs and the paragraphs after a control stand where the text puts
   // them, and the measured lines cover that same text.
@@ -160,6 +181,154 @@ void verify_symbol_font_text() {
   require(!paragraphs.empty(), "the Symbol paragraph arrives");
   require(run_text(paragraphs[0]) == "αβπ•ab",
           "Symbol text reads as what it shows, got: " + run_text(paragraphs[0]));
+}
+
+// Symbol text in the cells of a text table, beside the same letters in
+// another font, in a field's result, and in a text box.
+void verify_symbol_font_in_cells_and_fields() {
+  const std::string cell_start = "<w:tc><w:tcPr><w:tcW w:w=\"3000\" w:type=\"dxa\"/></w:tcPr>";
+  const std::string nested = "<w:tbl><w:tblGrid><w:gridCol w:w=\"900\"/></w:tblGrid><w:tr>" +
+                             cell_start + "<w:p>" + set_in("Symbol", "ab") +
+                             "</w:p></w:tc></w:tr></w:tbl>";
+  const auto events = events_of(
+      "docx",
+      word_document("<w:p>" + reference_in("Symbol", "ab") + words(" and ") +
+                    set_in("Symbol", "ab") + "</w:p><w:tbl><w:tblGrid><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"3000\"/>"
+                    "</w:tblGrid><w:tr>" +
+                    cell_start + "<w:p>" + set_in("Liberation Sans", "ab") +
+                    set_in("Symbol", "ab") + "</w:p><w:p>" + control(set_in("Symbol", "g")) +
+                    set_in("Liberation Sans", "g") + "</w:p></w:tc>" + cell_start + "<w:p>" +
+                    set_in("Liberation Sans", "ab") + "</w:p>" + nested + "<w:p>" +
+                    set_in("Symbol", "ab") + "</w:p></w:tc></w:tr></w:tbl><w:p/>"),
+      "all-but-pages");
+  const auto paragraphs = paragraphs_of(events);
+  require(!paragraphs.empty() && run_text(paragraphs[0]) == "αβ and αβ",
+          "a field in the Symbol font reads as what it shows, got: " + run_text(paragraphs[0]));
+  std::vector<std::string> cells;
+  for (const auto& event : events) {
+    if (!event.has_table()) continue;
+    for (const auto& cell : event.table().cells()) cells.push_back(cell.text());
+  }
+  std::string all;
+  for (const std::string& cell : cells) all += "[" + cell + "]";
+  require(std::ranges::contains(cells, "abαβ\nγg"),
+          "each part of a cell reads as its own font shows it, got: " + all);
+  require(std::ranges::contains(cells, "ab\nαβ\nαβ"),
+          "the text of a table in a cell is part of the cell's, got: " + all);
+}
+
+// Symbol text in a comment of a text document.
+void verify_symbol_font_in_a_comment() {
+  std::string text;
+  for (const auto& event : events_of(
+           "fodt",
+           R"(<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:dc="http://purl.org/dc/elements/1.1/" office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text"><office:automatic-styles><style:style style:name="T" style:family="text"><style:text-properties fo:font-family="Symbol"/></style:style></office:automatic-styles><office:body><office:text><text:p>Plan<office:annotation><dc:creator>Ann Lee</dc:creator><text:p>ab <text:span text:style-name="T">ab</text:span></text:p></office:annotation></text:p></office:text></office:body></office:document>)",
+           "all-but-pages")) {
+    if (event.has_comment()) text = event.comment().text();
+  }
+  require(text == "ab αβ", "a comment reads as its fonts show it, got: " + text);
+}
+
+// Symbol text in a sheet's cell, a slide's table and a slide's comment.
+void verify_symbol_font_in_sheets_and_slides() {
+  const std::string head =
+      R"(<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:dc="http://purl.org/dc/elements/1.1/" office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.)";
+  const std::string styles =
+      R"(<office:automatic-styles><style:style style:name="S" style:family="table-cell"><style:text-properties fo:font-family="Symbol"/></style:style><style:style style:name="T" style:family="text"><style:text-properties fo:font-family="Symbol"/></style:style></office:automatic-styles>)";
+  std::string first;
+  std::string second;
+  for (const auto& event : events_of(
+           "fods",
+           head + "spreadsheet\">" + styles +
+               R"(<office:body><office:spreadsheet><table:table table:name="One"><table:table-row><table:table-cell table:style-name="S" office:value-type="string"><text:p>ab</text:p></table:table-cell><table:table-cell office:value-type="string"><text:p>ab</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document>)",
+           "all-but-pages")) {
+    if (!event.has_sheet_row() || event.sheet_row().cells_size() < 2) continue;
+    first = event.sheet_row().cells(0).display();
+    second = event.sheet_row().cells(1).display();
+  }
+  require(first == "αβ" && second == "ab",
+          "a sheet cell reads as its font shows it, got: " + first + ", " + second);
+
+  std::string cell;
+  std::string comment;
+  for (const auto& event : events_of(
+           "fodp",
+           head + "presentation\">" + styles +
+               R"(<office:body><office:presentation><draw:page draw:name="First" draw:master-page-name=""><draw:frame svg:x="2cm" svg:y="2cm" svg:width="12cm" svg:height="3cm"><table:table><table:table-column/><table:table-row><table:table-cell><text:p><text:span text:style-name="T">ab</text:span> ab</text:p></table:table-cell></table:table-row></table:table></draw:frame><office:annotation svg:x="14cm" svg:y="12cm" svg:width="3cm" svg:height="2cm"><text:p><text:span text:style-name="T">ab</text:span> ab</text:p></office:annotation></draw:page></office:presentation></office:body></office:document>)",
+           "all-but-pages")) {
+    if (event.has_slide_shape() && event.slide_shape().table().cells_size() > 0) {
+      cell = event.slide_shape().table().cells(0).text();
+    }
+    if (event.has_comment()) comment = event.comment().text();
+  }
+  require(cell == "αβ ab", "a slide's table cell reads as its font shows it, got: " + cell);
+  require(comment == "αβ ab", "a slide's comment reads as its font shows it, got: " + comment);
+}
+
+// Redaction finds a secret by the letters it shows and by the ones the
+// document stores, wherever either stands, and changes nothing beside it.
+void verify_redaction_of_symbol_text() {
+  auto redacted = [](const std::string& body, int64_t start, int64_t end) {
+    officev1::StreamOptions options;
+    officev1::TextSpan* span = options.add_redact_spans();
+    span->set_char_start(start);
+    span->set_char_end(end);
+    std::string text;
+    for (const auto& event : events_of("docx", word_document(body), "all-but-pages", options)) {
+      if (event.has_paragraph()) text += "|" + run_text(event.paragraph());
+      if (!event.has_table()) continue;
+      for (const auto& cell : event.table().cells()) text += "[" + cell.text() + "]";
+    }
+    return text;
+  };
+  auto expect = [](const std::string& what, const std::string& got, const std::string& expected) {
+    require(got == expected, what + ": expected " + expected + ", got " + got);
+  };
+  const std::string plain = set_in("Liberation Sans", "SECRET");
+  const std::string symbols = set_in("Symbol", "SECRET");
+  expect("the same letters stored in the Symbol font",
+         redacted("<w:p>" + plain + words(" plain") + "</w:p><w:p>" + symbols + "</w:p>", 0, 6),
+         "|██████ plain|██████");
+  expect("the letters stored for a hidden Symbol text",
+         redacted("<w:p>" + symbols + words(" plain") + "</w:p><w:p>" + plain + "</w:p>", 0, 6),
+         "|██████ plain|██████");
+  expect("a field that repeats a hidden Symbol text",
+         redacted("<w:p><w:bookmarkStart w:id=\"1\" w:name=\"mark\"/>" + symbols +
+                      "<w:bookmarkEnd w:id=\"1\"/></w:p><w:p>" + words("see ") +
+                      reference_in("Symbol", "SECRET") + words(" and ") +
+                      reference_in("Liberation Sans", "SECRET") +
+                      "</w:p>",
+                  0, 6),
+         "|██████|see ██████ and ██████");
+  const std::string table =
+      R"(<w:tbl><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr><w:p>)" +
+      symbols + "</w:p></w:tc></w:tr></w:tbl>";
+  const std::string beside = redacted("<w:p>" + plain + "</w:p>" + table + "<w:p/>", 0, 6);
+  require(beside.contains("[██████]") && beside.starts_with("|██████"),
+          "a Symbol text in a cell is hidden, got: " + beside);
+  // The character beyond the first 65536 has the portion written as a whole.
+  expect("the symbols beside a hidden one",
+         redacted("<w:p>" + set_in("Symbol", "a\u00D2\u00B4\U0001F600bcd") + "</w:p>", 6, 7),
+         "|α®×\U0001F600βχ█");
+}
+
+// A text form field in a content control takes a value like any other.
+void verify_form_field_in_a_content_control() {
+  const std::string field =
+      R"(<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="who"/><w:enabled/><w:textInput/></w:ffData></w:fldChar></w:r><w:r><w:instrText xml:space="preserve"> FORMTEXT </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>)" +
+      words("nobody") + R"(<w:r><w:fldChar w:fldCharType="end"/></w:r>)";
+  officev1::StreamOptions options;
+  officev1::FormFillValue* fill = options.add_form_values();
+  fill->set_name("who");
+  fill->set_value("Ann Lee");
+  const auto paragraphs = paragraphs_of(events_of(
+      "docx",
+      word_document("<w:p>" + words("By ") + control(field) + words(" today") + "</w:p>"),
+      "all-but-pages", options));
+  require(!paragraphs.empty() && run_text(paragraphs[0]) == "By Ann Lee today",
+          "the field is filled and nothing else changes, got: " + run_text(paragraphs[0]));
 }
 
 // Two slides; the comment sits on the first.
@@ -219,13 +388,22 @@ int main(int argc, char** argv) {
   }
   // One check by name, or all of them.
   const std::string only = argc > 1 ? argv[1] : "";
+  bool found = only.empty();
   auto check = [&](const std::string& name, void (*verify)()) {
-    if (only.empty() || only == name) verify();
+    if (!only.empty() && only != name) return;
+    found = true;
+    verify();
   };
   check("controls", verify_content_controls_are_read);
   check("redaction", verify_redaction_around_a_content_control);
   check("symbol", verify_symbol_font_text);
+  check("symbol-cells", verify_symbol_font_in_cells_and_fields);
+  check("symbol-comment", verify_symbol_font_in_a_comment);
+  check("symbol-sheets", verify_symbol_font_in_sheets_and_slides);
+  check("symbol-redaction", verify_redaction_of_symbol_text);
+  check("form", verify_form_field_in_a_content_control);
   check("comments", verify_slide_comments_leave_no_marker);
+  require(found, "no check is named " + only);
   std::println("hidden_text_test OK");
   return 0;
 }

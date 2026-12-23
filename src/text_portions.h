@@ -35,6 +35,26 @@ std::string file_name_field_text(const css::uno::Reference<css::beans::XProperty
 // every other field.
 std::string text_field_target(const css::uno::Reference<css::text::XTextField>& field);
 
+// The text as its font shows it: text set in the Symbol font reads as the
+// characters that font draws. props are those of the portion or cell that
+// holds the text.
+std::string in_its_font(const std::string& text,
+                        const css::uno::Reference<css::beans::XPropertySet>& props);
+
+// The whole text of a cell, a comment or a shape, each portion as its font
+// shows it.
+std::string shown_text(const css::uno::Reference<css::text::XTextRange>& text);
+
+// The same for a text whose stored characters are known already, with the
+// paragraphs that hold them.
+std::string shown_text(
+    std::string stored,
+    const css::uno::Reference<css::container::XEnumerationAccess>& paragraphs);
+template <typename Text>
+std::string shown_text(const css::uno::Reference<Text>& text) {
+  return shown_text(css::uno::Reference<css::text::XTextRange>(text.get()));
+}
+
 // What one field portion prints: the rendered result, with a file-name field
 // naming the upload. Empty for a field that renders nothing. Throws when the
 // field refuses its presentation.
@@ -56,6 +76,11 @@ css::uno::Reference<css::container::XEnumerationAccess> nested_portions(
 
 // A paragraph's text as extraction emits it, without the runs.
 std::string plain_paragraph_text(
+    const css::uno::Reference<css::container::XEnumerationAccess>& paragraph);
+
+// The same text with the character codes the document stores, whatever its
+// font shows for them. Both have the same number of code points.
+std::string stored_paragraph_text(
     const css::uno::Reference<css::container::XEnumerationAccess>& paragraph);
 
 }  // namespace grlibre
