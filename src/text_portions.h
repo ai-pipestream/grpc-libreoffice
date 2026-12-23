@@ -106,15 +106,17 @@ RepeatedText repeated_text(const css::uno::Reference<css::text::XTextField>& fie
 // The text of the bookmarks that the document's cross-references repeat, by
 // the bookmark's name, as its fonts show it and as it is stored. A bookmark
 // with a cross-reference in it is left out, for what that one shows is not
-// known here, and so are those past the first paragraphs of very many. Empty
-// when none of the pieces to be looked for has a character that the Symbol
-// font shows: only those read otherwise in a cross-reference.
+// known here, and so are those past a length that only very many overlapping
+// ones reach. Empty when none of the pieces to be looked for, shown or stored,
+// has a character that the Symbol font shows: only those read otherwise in a
+// cross-reference.
 struct BookmarkedText {
   std::string shown;
   std::string stored;
 };
 std::map<std::string, BookmarkedText> bookmarked_texts(
     const css::uno::Reference<css::uno::XInterface>& document,
-    const std::vector<std::u32string>& pieces);
+    const std::vector<std::u32string>& pieces,
+    const std::vector<std::u32string>& stored_pieces);
 
 }  // namespace grlibre

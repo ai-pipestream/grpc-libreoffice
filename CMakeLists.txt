@@ -177,6 +177,8 @@ add_executable(grlibre-worker
   src/picture_prewarm.cpp
   src/uno_extract.cpp
   src/symbol_font.cpp
+  src/redaction_text.cpp
+  src/shown_font.cpp
   src/text_portions.cpp
   src/writer_characters.cpp
   src/png_encode.cpp
@@ -194,7 +196,7 @@ target_include_directories(grlibre-worker PRIVATE
   ${GRLIBRE_ZLIB_INCLUDE_DIRS})
 # The UNO binary interface contract for gcc-family toolchains on Linux.
 set_source_files_properties(src/uno_extract.cpp src/text_portions.cpp
-  src/writer_characters.cpp PROPERTIES
+  src/redaction_text.cpp src/shown_font.cpp src/writer_characters.cpp PROPERTIES
   COMPILE_DEFINITIONS "LINUX;UNX;CPPU_ENV=gcc3")
 target_link_directories(grlibre-worker PRIVATE "${GRLIBRE_LO_SDK_DIR}/lib")
 target_link_libraries(grlibre-worker PRIVATE office_proto zlibstatic webp

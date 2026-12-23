@@ -19,15 +19,29 @@ namespace {
 namespace officev1 = ai::pipestream::office::v1;
 
 // A Word document around the given body markup.
-std::string word_document(const std::string& body) {
+std::string word_document(const std::string& body, const std::string& numbering = "",
+                          const std::string& notes = "") {
+  const std::string schema = "http://schemas.openxmlformats.org/";
+  const std::string type = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
+  const std::string head = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
+  const std::string words_of = " xmlns:w=\"" + schema + "wordprocessingml/2006/main\">";
+  const std::string relation = "Type=\"" + schema + "officeDocument/2006/relationships/";
   return stored_zip({
       {"[Content_Types].xml",
-       R"(<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>)"},
+       R"(<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/numbering.xml" ContentType=")" +
+           type + "numbering+xml\"/><Override PartName=\"/word/footnotes.xml\" ContentType=\"" + type +
+           "footnotes+xml\"/></Types>"},
       {"_rels/.rels",
        R"(<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>)"},
       {"word/document.xml",
        R"(<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>)" +
            body + "</w:body></w:document>"},
+      {"word/_rels/document.xml.rels",
+       head + "<Relationships xmlns=\"" + schema + "package/2006/relationships\"><Relationship Id=\"rId1\" " +
+           relation + "numbering\" Target=\"numbering.xml\"/><Relationship Id=\"rId2\" " + relation +
+           "footnotes\" Target=\"footnotes.xml\"/></Relationships>"},
+      {"word/numbering.xml", head + "<w:numbering" + words_of + numbering + "</w:numbering>"},
+      {"word/footnotes.xml", head + "<w:footnotes" + words_of + notes + "</w:footnotes>"},
   });
 }
 
@@ -356,6 +370,12 @@ void verify_redaction_of_symbol_text() {
                       reference_in("Liberation Sans", "the TGF-b data", "outer") + "</w:p>",
                   0, 5),
          "|█████|the █████ data|two the █████ data");
+  // Digits can be stored in the private use area, though they show as digits.
+  expect("a reference to a hidden digit of the Symbol font",
+         redacted("<w:p>" + marked("mark", set_in("Symbol", "\uF034") + words(" units")) + "</w:p><w:p>" +
+                      reference_in("Liberation Sans", "\uF034 units") + "</w:p>",
+                  0, 1),
+         "|█ units|█ units");
   // The glyphs of one replaced text stay when the one before it is replaced.
   const std::string reference = reference_in("Liberation Sans", "SECRET");
   expect("two references side by side",
@@ -396,6 +416,143 @@ void verify_redaction_of_symbol_text_in_a_comment() {
   expect(comment_after("αβγ secret", "see " + symbols + " and αβγ", 3), "see ███ and ███");
   expect(comment_after("αβγ secret", "see " + symbols, 3), "see ███");
   expect(comment_after("Smith", symbols + " was Smith", 5), "αβγ was █████");
+}
+
+constexpr const char* kSymbolLook = R"(<w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr>)";
+
+// A numbered paragraph whose label starts with the letters. The look is that
+// of the label in its list, the mark's that of the paragraph's end mark.
+std::string numbered_document(const std::string& letters, const std::string& look, const std::string& mark) {
+  return word_document(
+      "<w:p>" + set_in("Symbol", "abg") + "</w:p><w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr>" +
+          mark + "</w:pPr>" + words("item") + "</w:p>",
+      R"(<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val=")" +
+          letters + "%1)" + R"("/><w:lvlJc w:val="left"/>)" + look +
+          R"(</w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>)");
+}
+
+// An OpenDocument text that starts with "abg" in the Symbol font. The style T
+// is that font for characters, and P for paragraphs.
+std::string symbol_text_document(const std::string& rest) {
+  return R"(<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:form="urn:oasis:names:tc:opendocument:xmlns:form:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:chart="urn:oasis:names:tc:opendocument:xmlns:chart:1.0" office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text"><office:automatic-styles><style:style style:name="T" style:family="text"><style:text-properties fo:font-family="Symbol"/></style:style><style:style style:name="P" style:family="paragraph"><style:text-properties style:font-name="Symbol" fo:font-family="Symbol" fo:font-size="12pt"/></style:style></office:automatic-styles><office:body><office:text>)" +
+         rest + "</office:text></office:body></office:document>";
+}
+
+constexpr const char* kSymbolWords = R"(<text:p><text:span text:style-name="T">abg</text:span></text:p>)";
+
+std::string charted_document(const std::string& title_style, const std::string& axis_style, const std::string& title,
+                             const std::string& category) {
+  return symbol_text_document(
+      std::string(kSymbolWords) +
+      R"(<text:p><draw:frame text:anchor-type="as-char" svg:width="9cm" svg:height="5cm"><draw:object><office:document office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.chart"><office:automatic-styles><style:style style:name="symbol" style:family="chart"><style:text-properties style:font-name="Symbol" fo:font-family="Symbol" fo:font-size="12pt"/></style:style><style:style style:name="plain" style:family="chart"/></office:automatic-styles><office:body><office:chart><chart:chart svg:width="9cm" svg:height="5cm" chart:class="chart:bar" chart:style-name="plain"><chart:title chart:style-name=")" +
+      title_style + "\"><text:p>" + title +
+      R"(</text:p></chart:title><chart:plot-area><chart:axis chart:dimension="x" chart:name="primary-x" chart:style-name=")" +
+      axis_style +
+      R"("><chart:categories table:cell-range-address="local-table.A2:.A2"/></chart:axis><chart:axis chart:dimension="y" chart:name="primary-y"/><chart:series chart:values-cell-range-address="local-table.B2:.B2" chart:class="chart:bar"/></chart:plot-area><table:table table:name="local-table"><table:table-header-columns><table:table-column/></table:table-header-columns><table:table-columns><table:table-column/></table:table-columns><table:table-header-rows><table:table-row><table:table-cell><text:p/></table:table-cell><table:table-cell office:value-type="string"><text:p>S</text:p></table:table-cell></table:table-row></table:table-header-rows><table:table-rows><table:table-row><table:table-cell office:value-type="string"><text:p>)" +
+      category +
+      R"(</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="1"><text:p>1</text:p></table:table-cell></table:table-row></table:table-rows></table:table></chart:chart></office:chart></office:body></office:document></draw:object></draw:frame></text:p>)");
+}
+
+// Hidden Symbol text goes where the document shows it outside a paragraph's own
+// characters too: in list labels, notes' marks, ruby text, form controls and
+// charts. The same letters in another font are another text, and stay.
+void verify_redaction_of_symbol_text_beside_the_text() {
+  struct Outcome {
+    bool refused = false;
+    std::string text;
+  };
+  // The PDF's text layer carries all of them; the events do not.
+  auto hide = [](const std::string& extension, const std::string& document) {
+    officev1::StreamOptions options;
+    options.add_redact_spans()->set_char_end(3);
+    std::vector<std::string> payloads;
+    const auto outcome = run_with_extras("pdf", extension, document, options, &payloads);
+    const bool refused = outcome.kind != grlibre::WorkerOutcome::Kind::kOk;
+    require(!refused || outcome.detail.contains("redaction could not be applied"),
+            "only what stays readable is refused, got: " + outcome.detail);
+    return Outcome{refused, refused ? "" : pdf_text(fold_pdf(payloads))};
+  };
+  // Hidden once in the body, and once or more in the other place.
+  auto hidden = [&hide](const std::string& what, const std::string& extension, const std::string& document,
+                        int places = 1) {
+    const Outcome got = hide(extension, document);
+    require(!got.refused, what + " in the Symbol font is rewritten, not refused");
+    int glyphs = 0;
+    for (size_t at = got.text.find("███"); at != std::string::npos; at = got.text.find("███", at + 1)) glyphs++;
+    require(glyphs == places + 1, what + " in the Symbol font is hidden, got: " + got.text);
+  };
+  auto stays = [&hide](const std::string& what, const std::string& extension, const std::string& document) {
+    const Outcome got = hide(extension, document);
+    require(!got.refused && got.text.contains("abg"), what + " in another font stays, got: " + got.text);
+  };
+
+  hidden("a list label", "docx", numbered_document("abg", kSymbolLook, ""));
+  hidden("a list label with its paragraph's mark", "docx", numbered_document("abg", "", kSymbolLook));
+  stays("a list label", "docx", numbered_document("abg", "", ""));
+
+  const std::string note =
+      R"(<w:footnote w:id="2"><w:p><w:r><w:t>below</w:t></w:r></w:p></w:footnote>)";
+  auto noted = [&note](const std::string& look) {
+    return word_document("<w:p>" + set_in("Symbol", "abg") + "</w:p><w:p>" + words("text") + "<w:r>" + look +
+                             R"(<w:footnoteReference w:customMarkFollows="1" w:id="2"/><w:t>abg</w:t></w:r></w:p>)",
+                         "", note);
+  };
+  // The mark of a note cannot be rewritten in place.
+  require(hide("docx", noted(kSymbolLook)).refused, "a note's mark in the Symbol font is found");
+  stays("a note's mark", "docx", noted(""));
+
+  auto ruby = [](const std::string& look) {
+    return word_document("<w:p>" + set_in("Symbol", "abg") + "</w:p><w:p>" + words("x ") +
+                         R"(<w:r><w:ruby><w:rubyPr><w:rubyAlign w:val="center"/><w:hps w:val="12"/><w:hpsRaise w:val="18"/><w:hpsBaseText w:val="24"/><w:lid w:val="ja-JP"/></w:rubyPr><w:rt><w:r>)" +
+                         look + "<w:t>abg</w:t></w:r></w:rt><w:rubyBase>" + words("base") + "</w:rubyBase></w:ruby></w:r>" +
+                         words(" y") + "</w:p>");
+  };
+  // The office core takes no new ruby text for a portion.
+  require(hide("docx", ruby(kSymbolLook)).refused, "ruby text in the Symbol font is found");
+  stays("ruby text", "docx", ruby(""));
+
+  auto controls = [](const std::string& style) {
+    return symbol_text_document(
+        R"(<office:forms form:automatic-focus="false" form:apply-design-mode="false"><form:form form:name="F"><form:checkbox form:name="box" form:id="c1" form:label="abg"/><form:text form:name="field" form:id="c2" form:current-value="abg" form:value="abg"/></form:form></office:forms>)" +
+        std::string(kSymbolWords) + "<text:p><draw:control text:anchor-type=\"as-char\"" + style +
+        " svg:width=\"5cm\" svg:height=\"1cm\" draw:control=\"c1\"/><draw:control text:anchor-type=\"as-char\"" + style +
+        " svg:width=\"5cm\" svg:height=\"1cm\" draw:control=\"c2\"/></text:p>");
+  };
+  hidden("a form control", "fodt", controls(" draw:text-style-name=\"P\""), 2);
+  stays("a form control", "fodt", controls(""));
+
+  // The service does not rewrite a chart: one that shows the text is refused.
+  require(hide("fodt", charted_document("symbol", "plain", "abg", "Q1")).refused,
+          "a chart's title in the Symbol font is found");
+  require(hide("fodt", charted_document("plain", "symbol", "Sales", "abg")).refused,
+          "a chart's category on an axis in the Symbol font is found");
+  stays("a chart's title", "fodt", charted_document("plain", "plain", "abg", "Q1"));
+}
+
+// Overlapping bookmarks repeat each other's text; each is still known.
+void verify_redaction_with_overlapping_bookmarks() {
+  constexpr int kBookmarks = 400;
+  std::string starts;
+  std::string ends;
+  std::string references;
+  for (int i = 1; i <= kBookmarks; i++) {
+    const std::string number = std::to_string(i);
+    starts += "<w:bookmarkStart w:id=\"" + number + "\" w:name=\"m" + number + "\"/>";
+    ends += "<w:bookmarkEnd w:id=\"" + number + "\"/>";
+    references += "<w:p>" + reference_in("Liberation Sans", "a as Table a", "m" + number) + "</w:p>";
+  }
+  std::string runs;
+  for (int i = 0; i < 50; i++) runs += set_in(i % 2 == 0 ? "Liberation Sans" : "Liberation Serif", "x");
+  officev1::StreamOptions options;
+  options.add_redact_spans()->set_char_end(1);
+  int kept = 0;
+  const std::string document = word_document("<w:p>" + starts + set_in("Symbol", "a") + words(" as Table a") + ends +
+                                             "</w:p><w:p>" + runs + "</w:p>" + references);
+  for (const auto& paragraph : paragraphs_of(events_of("docx", document, "all-but-pages", options))) {
+    kept += run_text(paragraph) == "█ as Table a" ? 1 : 0;
+  }
+  require(kept == kBookmarks + 1, "every reference keeps the text beside the hidden one, got " + std::to_string(kept));
 }
 
 // A text form field in a content control takes a value like any other.
@@ -486,6 +643,8 @@ int main(int argc, char** argv) {
   check("symbol-sheets", verify_symbol_font_in_sheets_and_slides);
   check("symbol-redaction", verify_redaction_of_symbol_text);
   check("comment-redaction", verify_redaction_of_symbol_text_in_a_comment);
+  check("symbol-beside", verify_redaction_of_symbol_text_beside_the_text);
+  check("bookmarks", verify_redaction_with_overlapping_bookmarks);
   check("form", verify_form_field_in_a_content_control);
   check("comments", verify_slide_comments_leave_no_marker);
   require(found, "no check is named " + only);

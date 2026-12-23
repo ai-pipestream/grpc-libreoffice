@@ -169,3 +169,34 @@ inline std::string stored_zip(const std::vector<std::pair<std::string, std::stri
   le16(&zip, 0);
   return zip;
 }
+
+// Concatenates a pdf-mode payload list into the PDF bytes.
+inline std::string fold_pdf(const std::vector<std::string>& payloads) {
+  std::string pdf;
+  for (const std::string& payload : payloads) {
+    ai::pipestream::office::v1::ConvertToPdfResponse event;
+    require(event.ParseFromString(payload), "pdf event parses");
+    if (event.has_pdf_chunk()) pdf += event.pdf_chunk().data();
+  }
+  return pdf;
+}
+
+// The PDF's text layer, as pdftotext extracts it: what selecting the text,
+// copy and paste, or any text extraction recovers from the file.
+// Requires poppler-utils.
+inline std::string pdf_text(const std::string& pdf) {
+  std::string work_dir = make_work_dir();
+  {
+    std::ofstream out(work_dir + "/doc.pdf", std::ios::binary);
+    out.write(pdf.data(), static_cast<std::streamsize>(pdf.size()));
+  }
+  std::string command = "pdftotext -enc UTF-8 '" + work_dir + "/doc.pdf' '"
+      + work_dir + "/doc.txt' >/dev/null 2>&1";
+  require(std::system(command.c_str()) == 0, "pdftotext runs");
+  std::ifstream in(work_dir + "/doc.txt", std::ios::binary);
+  std::string text((std::istreambuf_iterator<char>(in)),
+                   std::istreambuf_iterator<char>());
+  std::error_code ignored;
+  std::filesystem::remove_all(work_dir, ignored);
+  return text;
+}

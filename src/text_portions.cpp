@@ -2,6 +2,7 @@
 
 #include <com/sun/star/container/XEnumeration.hpp>
 #include <com/sun/star/container/XNameAccess.hpp>
+#include <com/sun/star/container/XNamed.hpp>
 #include <com/sun/star/lang/XServiceInfo.hpp>
 #include <com/sun/star/table/XCell.hpp>
 #include <com/sun/star/text/FilenameDisplayFormat.hpp>
@@ -282,24 +283,79 @@ RepeatedText repeated_text(const Reference<css::text::XTextField>& field) {
 
 namespace {
 
-// More text than this is not read for the cross-references to it: bookmarks
-// can overlap, and each is read whole.
-constexpr int kMaxBookmarkedParagraphs = 20'000;
+// Overlapping bookmarks repeat each other's text. Past this many bytes of it
+// the rest is not collected.
+constexpr size_t kMaxBookmarkedBytes = 50'000'000;
 
-bool holds_reference(const Reference<css::container::XEnumerationAccess>& paragraph, int depth) {
+// Where a bookmark starts in the text read so far.
+struct BookmarkStart {
+  size_t shown = 0;
+  size_t stored = 0;
+  size_t references = 0;
+};
+
+// One pass over a text that holds bookmarks: what it says up to here, how many
+// cross-references it has had, and the bookmarks that are open.
+struct BookmarkPass {
+  const std::set<rtl::OUString>& names;
+  std::map<std::string, BookmarkedText>& texts;
+  size_t& bytes;
+  std::string shown;
+  std::string stored;
+  size_t references = 0;
+  std::map<rtl::OUString, BookmarkStart> open;
+};
+
+void pass_bookmark(const Reference<css::beans::XPropertySet>& portion, BookmarkPass& pass) {
+  Reference<css::container::XNamed> bookmark;
+  portion->getPropertyValue("Bookmark") >>= bookmark;
+  if (!bookmark.is()) return;
+  const rtl::OUString name = bookmark->getName();
+  if (!pass.names.contains(name)) return;
+  bool starts = false;
+  bool collapsed = false;
+  portion->getPropertyValue("IsStart") >>= starts;
+  portion->getPropertyValue("IsCollapsed") >>= collapsed;
+  if (starts) pass.open[name] = {pass.shown.size(), pass.stored.size(), pass.references};
+  if (starts && !collapsed) return;
+  const auto start = pass.open.find(name);
+  if (start == pass.open.end()) return;
+  const BookmarkStart from = start->second;
+  pass.open.erase(start);
+  const size_t length = pass.shown.size() - from.shown + pass.stored.size() - from.stored;
+  if (from.references != pass.references || length > kMaxBookmarkedBytes - pass.bytes) return;
+  pass.bytes += length;
+  pass.texts.insert_or_assign(utf8(name), BookmarkedText{pass.shown.substr(from.shown), pass.stored.substr(from.stored)});
+}
+
+void pass_portions(const Reference<css::container::XEnumerationAccess>& paragraph, int depth,
+                   BookmarkPass& pass) {
   const Reference<css::container::XEnumeration> portions = paragraph->createEnumeration();
   while (portions->hasMoreElements()) {
-    const Reference<css::beans::XPropertySet> props(portions->nextElement(), UNO_QUERY);
-    if (!props.is()) continue;
+    const css::uno::Any element = portions->nextElement();
+    const Reference<css::text::XTextRange> range(element, UNO_QUERY);
+    const Reference<css::beans::XPropertySet> props(element, UNO_QUERY);
+    if (!range.is() || !props.is()) continue;
     rtl::OUString type;
     props->getPropertyValue("TextPortionType") >>= type;
-    if (type == "TextField" && repeated_text(portion_field(props)).text) return true;
-    if (!nests_portions(type)) continue;
-    if (depth >= kMaxPortionNesting) return true;
-    const auto inner = nested_portions(type, props);
-    if (inner.is() && holds_reference(inner, depth + 1)) return true;
+    std::string own;
+    if (type == "Bookmark") {
+      pass_bookmark(props, pass);
+    } else if (type == "Text") {
+      own = utf8(range->getString());
+    } else if (type == "TextField") {
+      const Reference<css::text::XTextField> field = portion_field(props);
+      if (repeated_text(field).text) pass.references++;
+      own = field_result(range, field, field.is() ? text_field_code(field) : std::string());
+    } else if (nests_portions(type)) {
+      const auto inner = nested_portions(type, props);
+      // What stands deeper is not read, and may be a cross-reference.
+      if (depth >= kMaxPortionNesting) pass.references++;
+      if (inner.is() && depth < kMaxPortionNesting) pass_portions(inner, depth + 1, pass);
+    }
+    pass.stored += own;
+    pass.shown += in_its_font(own, props);
   }
-  return false;
 }
 
 // The names of the bookmarks whose text a cross-reference repeats.
@@ -319,37 +375,35 @@ std::set<rtl::OUString> repeated_bookmarks(const Reference<css::uno::XInterface>
 }  // namespace
 
 std::map<std::string, BookmarkedText> bookmarked_texts(
-    const Reference<css::uno::XInterface>& document, const std::vector<std::u32string>& pieces) {
+    const Reference<css::uno::XInterface>& document, const std::vector<std::u32string>& pieces,
+    const std::vector<std::u32string>& stored_pieces) {
   std::map<std::string, BookmarkedText> texts;
-  const bool plain = std::ranges::all_of(pieces, [](const std::u32string& piece) {
+  auto plain = [](const std::u32string& piece) {
     return std::ranges::all_of(piece, [](char32_t c) { return c < 0x80; });
-  });
-  if (plain) return texts;
+  };
+  if (std::ranges::all_of(pieces, plain) && std::ranges::all_of(stored_pieces, plain)) return texts;
   const std::set<rtl::OUString> names = repeated_bookmarks(document);
   const Reference<css::text::XBookmarksSupplier> supplier(document, UNO_QUERY);
   if (names.empty() || !supplier.is()) return texts;
   const Reference<css::container::XNameAccess> bookmarks = supplier->getBookmarks();
-  int read = 0;
+  // Each text that holds one of them is read once: the body, a cell, a frame.
+  std::map<css::uno::XInterface*, Reference<css::uno::XInterface>> holders;
   for (const rtl::OUString& name : names) {
     if (!bookmarks->hasByName(name)) continue;
     const Reference<css::text::XTextContent> bookmark(bookmarks->getByName(name), css::uno::UNO_QUERY_THROW);
-    const Reference<css::text::XTextRange> anchor = bookmark->getAnchor();
-    // A cursor over the bookmark lists the portions in it, cut at its ends.
-    const Reference<css::container::XEnumerationAccess> covered(
-        anchor->getText()->createTextCursorByRange(anchor), UNO_QUERY);
-    if (!covered.is()) continue;
-    BookmarkedText text;
-    bool known = true;
-    const Reference<css::container::XEnumeration> paragraphs = covered->createEnumeration();
-    while (known && paragraphs->hasMoreElements()) {
-      if (++read > kMaxBookmarkedParagraphs) return texts;
+    const Reference<css::uno::XInterface> holder(bookmark->getAnchor()->getText(), UNO_QUERY);
+    if (holder.is()) holders.emplace(holder.get(), holder);
+  }
+  size_t bytes = 0;
+  for (const auto& entry : holders) {
+    const Reference<css::container::XEnumerationAccess> text(entry.second, UNO_QUERY);
+    if (!text.is()) continue;
+    BookmarkPass pass{.names = names, .texts = texts, .bytes = bytes, .shown = {}, .stored = {}, .references = 0, .open = {}};
+    const Reference<css::container::XEnumeration> paragraphs = text->createEnumeration();
+    while (paragraphs->hasMoreElements()) {
       const Reference<css::container::XEnumerationAccess> paragraph(paragraphs->nextElement(), UNO_QUERY);
-      if (!paragraph.is()) continue;
-      known = !holds_reference(paragraph, 0);
-      text.shown += plain_paragraph_text(paragraph);
-      text.stored += stored_paragraph_text(paragraph);
+      if (paragraph.is()) pass_portions(paragraph, 0, pass);
     }
-    if (known) texts.emplace(utf8(name), std::move(text));
   }
   return texts;
 }

@@ -64,17 +64,6 @@ PagesRun fold_pages(const std::vector<std::string>& payloads) {
   return run;
 }
 
-// Concatenates a pdf-mode payload list into the PDF bytes.
-std::string fold_pdf(const std::vector<std::string>& payloads) {
-  std::string pdf;
-  for (const std::string& payload : payloads) {
-    officev1::ConvertToPdfResponse event;
-    require(event.ParseFromString(payload), "pdf event parses");
-    if (event.has_pdf_chunk()) pdf += event.pdf_chunk().data();
-  }
-  return pdf;
-}
-
 // The DocumentInfo event of a pdf-mode payload list.
 officev1::DocumentInfo pdf_info(const std::vector<std::string>& payloads) {
   officev1::DocumentInfo info;
@@ -112,26 +101,6 @@ std::vector<std::string> rasterize_pdf(const std::string& pdf) {
   std::error_code ignored;
   std::filesystem::remove_all(work_dir, ignored);
   return pages;
-}
-
-// The PDF's text layer, as pdftotext extracts it: what selecting the text,
-// copy and paste, or any text extraction recovers from the file.
-// Requires poppler-utils, like rasterize_pdf.
-std::string pdf_text(const std::string& pdf) {
-  std::string work_dir = make_work_dir();
-  {
-    std::ofstream out(work_dir + "/doc.pdf", std::ios::binary);
-    out.write(pdf.data(), static_cast<std::streamsize>(pdf.size()));
-  }
-  std::string command = "pdftotext -enc UTF-8 '" + work_dir + "/doc.pdf' '"
-      + work_dir + "/doc.txt' >/dev/null 2>&1";
-  require(std::system(command.c_str()) == 0, "pdftotext runs");
-  std::ifstream in(work_dir + "/doc.txt", std::ios::binary);
-  std::string text((std::istreambuf_iterator<char>(in)),
-                   std::istreambuf_iterator<char>());
-  std::error_code ignored;
-  std::filesystem::remove_all(work_dir, ignored);
-  return text;
 }
 
 // The longest horizontal run of near-black pixels in a P6 PPM. Text
