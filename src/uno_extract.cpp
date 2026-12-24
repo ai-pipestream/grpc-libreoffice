@@ -1803,9 +1803,13 @@ void fill_run_char_props(const Reference<css::beans::XPropertySet>& props,
     }
   }
   const auto value = [&](const char* name) {
-    if (values.getLength() != names.getLength()) return props->getPropertyValue(rtl::OUString::createFromAscii(name));
-    const auto at = std::ranges::find_if(names, [&](const rtl::OUString& known) { return known.equalsAscii(name); });
-    return values[static_cast<sal_Int32>(at - names.begin())];
+    if (values.getLength() == names.getLength()) {
+      const auto at = std::ranges::find_if(names, [&](const rtl::OUString& known) { return known.equalsAscii(name); });
+      const css::uno::Any& read = values[static_cast<sal_Int32>(at - names.begin())];
+      if (read.hasValue()) return read;
+    }
+    // One that the model does not know throws here, and has no value there.
+    return props->getPropertyValue(rtl::OUString::createFromAscii(name));
   };
   rtl::OUString font;
   value("CharFontName") >>= font;
@@ -1980,7 +1984,12 @@ void fill_runs(const Reference<css::container::XEnumerationAccess>& paragraph,
             const int before = runs->size();
             fill_runs(inner, label, runs, offset, marks, warner, depth + 1);
             const std::optional<bool> checked = checkbox_state(portion_type, props);
-            for (int i = before; checked && i < runs->size(); i++) runs->Mutable(i)->set_checked(*checked);
+            for (int i = before; checked && i < runs->size(); i++) {
+              // A mark that a redaction hides says nothing.
+              if (!runs->Get(i).text().contains("█")) {
+                runs->Mutable(i)->set_checked(*checked);
+              }
+            }
           } else {
             warner.lose(label + " has a content control whose text cannot be walked");
           }
@@ -1988,6 +1997,13 @@ void fill_runs(const Reference<css::container::XEnumerationAccess>& paragraph,
         }
         if (marks != nullptr) {
           marks->on_portion(portion_type, range, props, offset);
+        } else if (offset == nullptr && (portion_type == "Footnote" || portion_type == "LineBreak")) {
+          officev1::TextRun* run = runs->Add();
+          run->set_text(mark_text(portion_type, range, props));
+          run->set_char_length(codepoints(run->text()));
+          run->set_char_offset(-1);
+          if (portion_type == "Footnote") run->set_field_code("Footnote");
+          fill_run_char_props(props, run);
         }
         continue;
       }
@@ -2262,6 +2278,7 @@ void flatten_text_runs(const Reference<css::text::XText>& text,
       separator->clear_field_code();
       separator->clear_field_target();
       separator->clear_escapement();
+      separator->clear_checked();
     }
     fill_runs(paragraph, label, runs, nullptr, marks, warner);
     if (before > 0 && runs->size() == before + 1) runs->RemoveLast();

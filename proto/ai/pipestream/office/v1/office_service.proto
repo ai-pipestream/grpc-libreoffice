@@ -735,10 +735,10 @@ message TextRun {
   string language = 15;
   // The office field type this run's text was resolved from, as the last
   // segment of the field's programmatic service name, for example
-  // "PageNumber", "DateTime", "GetReference", or "Database". Empty for
-  // authored text. A run carrying this holds the field's rendered result,
-  // not its command, and it is part of the annotation text space like any
-  // other run.
+  // "PageNumber", "DateTime", "GetReference", or "Database"; "Footnote" on
+  // the mark of a note in a table cell. Empty for authored text. The run
+  // holds the field's rendered result, not its command, and is part of the
+  // annotation text space like any other run.
   string field_code = 16;
   // The name a cross-reference or reference-mark field points at (the
   // bookmark, reference mark, or sequence name); empty for every other

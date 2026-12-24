@@ -87,6 +87,11 @@ bool nests_portions(const rtl::OUString& type);
 std::optional<bool> checkbox_state(const rtl::OUString& type,
                                    const css::uno::Reference<css::beans::XPropertySet>& props);
 
+// What a portion that is no text adds to the text around it: the label of a
+// note, or a line break that ends beside a picture. Empty for most.
+std::string mark_text(const rtl::OUString& type, const css::uno::Reference<css::text::XTextRange>& range,
+                      const css::uno::Reference<css::beans::XPropertySet>& props);
+
 // The portions inside such a portion; empty when it does not give them.
 css::uno::Reference<css::container::XEnumerationAccess> nested_portions(
     const rtl::OUString& type, const css::uno::Reference<css::beans::XPropertySet>& props);

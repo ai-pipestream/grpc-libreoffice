@@ -137,6 +137,16 @@ std::optional<bool> checkbox_state(const rtl::OUString& type, const Reference<cs
   return checked;
 }
 
+std::string mark_text(const rtl::OUString& type, const Reference<css::text::XTextRange>& range,
+                      const Reference<css::beans::XPropertySet>& props) {
+  const std::string own = utf8(range->getString());
+  if (!own.empty() || (type != "Footnote" && type != "LineBreak")) return own;
+  if (type == "LineBreak") return "\n";
+  Reference<css::text::XFootnote> note;
+  props->getPropertyValue("Footnote") >>= note;
+  return note.is() ? utf8(note->getAnchor()->getString()) : own;
+}
+
 Reference<css::container::XEnumerationAccess> nested_portions(
     const rtl::OUString& type, const Reference<css::beans::XPropertySet>& props) {
   Reference<css::uno::XInterface> nested;
@@ -203,12 +213,7 @@ void show_portions(const Reference<css::container::XEnumerationAccess>& paragrap
       if (inner.is()) show_portions(inner, depth + 1, text, at);
     } else {
       // The label of a footnote is part of the text around it too.
-      std::string own = utf8(range->getString());
-      if (own.empty() && type == "Footnote") {
-        Reference<css::text::XFootnote> note;
-        props->getPropertyValue("Footnote") >>= note;
-        if (note.is()) own = utf8(note->getAnchor()->getString());
-      }
+      const std::string own = mark_text(type, range, props);
       const size_t found = text->find(own, *at);
       if (found != std::string::npos && !own.empty()) *at = found + own.size();
     }

@@ -791,6 +791,65 @@ void verify_runs_in_cells() {
   require(linked, "the document has the link on its word");
 }
 
+// The mark of a note and a break beside a picture are in the paragraphs of a
+// cell as they are in its text, so its formatting reaches the document.
+void verify_marks_in_cells() {
+  const std::string bold = "<w:r><w:rPr><w:b/></w:rPr><w:t>", cell = "<w:tc><w:p>", end = "</w:p></w:tc>";
+  const auto events = events_of(
+      "docx",
+      word_document(R"(<w:tbl><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr>)" + cell + bold +
+                        R"(Hello</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r>)" + words(" world") + end + cell + bold +
+                        R"(one</w:t></w:r><w:r><w:br w:type="textWrapping" w:clear="all"/></w:r>)" + words("two") + end +
+                        "</w:tr></w:tbl><w:p/>",
+                    "", R"(<w:footnote w:id="2"><w:p><w:r><w:t>below</w:t></w:r></w:p></w:footnote>)"),
+      "all-but-pages");
+  grlibre::DoclingMapper mapper;
+  for (const auto& event : events) {
+    mapper.consume(event);
+    if (!event.has_table()) continue;
+    const auto& cells = event.table().cells();
+    require(cells[0].text() == "Hello1 world" && run_text(cells[0].paragraphs(0)) == cells[0].text(),
+            "the cell has the mark of its note, got: " + run_text(cells[0].paragraphs(0)));
+    require(cells[0].paragraphs(0).runs(1).field_code() == "Footnote", "the mark says that it is one");
+    require(cells[1].text() == "one\ntwo" && run_text(cells[1].paragraphs(0)) == cells[1].text(),
+            "the cell has its line break, got: " + run_text(cells[1].paragraphs(0)));
+  }
+  for (const auto& cell_out : mapper.document().tables(0).data().table_cells()) {
+    require(cell_out.spans_size() > 0 && cell_out.spans(0).formatting().bold(), "the document has the bold start of " + cell_out.text());
+  }
+}
+
+// Whether a box is checked is hidden with its mark, and the break between two
+// paragraphs of a frame is no mark.
+void verify_state_of_hidden_boxes() {
+  const std::string box = R"(<w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val="1"/></w14:checkbox></w:sdtPr><w:sdtContent>)" +
+                          words("☒") + "</w:sdtContent></w:sdt>";
+  officev1::StreamOptions options;
+  officev1::TextSpan* span = options.add_redact_spans();
+  span->set_char_start(0);
+  span->set_char_end(3);
+  const std::string line = "<w:p>" + box + words(" ill") + "</w:p>";
+  const std::string table = "<w:tbl><w:tblGrid><w:gridCol w:w=\"3000\"/></w:tblGrid><w:tr><w:tc>" + line + "</w:tc></w:tr></w:tbl>";
+  const auto check = [](const google::protobuf::RepeatedPtrField<officev1::TextRun>& runs) {
+    require(runs[0].text() == "█" && !runs[0].has_checked(), "a hidden box does not say that it is checked, got: " + runs[0].text());
+  };
+  for (const auto& event : events_of("docx", word_document(line + table + "<w:p/>"), "all-but-pages", options)) {
+    if (event.has_paragraph() && event.paragraph().index() == 0) check(event.paragraph().runs());
+    if (event.has_table()) check(event.table().cells(0).paragraphs(0).runs());
+  }
+  const std::string framed = R"(<w:p><w:pPr><w:framePr w:w="3000" w:h="1500" w:hRule="exact" w:hAnchor="page" w:x="3000" w:y="3000"/></w:pPr>)";
+  bool frame = false;
+  for (const auto& event : events_of("docx", word_document(framed + words("opt ") + box + "</w:p>" + framed + words("next") +
+                                                           "</w:p><w:p>" + words("body") + "</w:p>"), "all-but-pages")) {
+    if (!event.has_text_frame()) continue;
+    const auto& runs = event.text_frame().runs();
+    require(runs.size() == 4 && runs[1].checked() && runs[2].text() == "\n" && !runs[2].has_checked(),
+            "the break after a box is no box");
+    frame = true;
+  }
+  require(frame, "the frame arrives");
+}
+
 // What a redaction hides in a cell is hidden in its paragraphs.
 void verify_redaction_in_cells() {
   officev1::StreamOptions options;
@@ -838,6 +897,8 @@ int main(int argc, char** argv) {
   check("comments", verify_slide_comments_leave_no_marker);
   check("cells", verify_runs_in_cells);
   check("cell-redaction", verify_redaction_in_cells);
+  check("cell-marks", verify_marks_in_cells);
+  check("hidden-boxes", verify_state_of_hidden_boxes);
   require(found, "no check is named " + only);
   std::println("hidden_text_test OK");
   return 0;
