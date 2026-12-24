@@ -920,8 +920,7 @@ void DoclingMapper::fold_table(const officev1::TableData& table,
         out->set_col_span(1);
       }
     }
-    // Several cells can anchor at one slot when a base cell was split. The
-    // first one keeps it: the base cell comes before the pieces.
+    // A slot keeps the first of its cells: a split base cell precedes its pieces.
     std::set<std::pair<int, int>> filled;
     for (const docv1::TableCell& cell : data->table_cells()) {
       // Merged or irregular office tables can report cells beyond the

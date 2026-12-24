@@ -82,11 +82,12 @@ void verify_content_controls_are_read() {
     return R"(<w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val=")" + std::string(state) + R"("/></w14:checkbox></w:sdtPr><w:sdtContent>)" + inside +
            "</w:sdtContent></w:sdt>";
   };
+  const std::string sized = R"(<w:pPr><w:rPr><w:sz w:val="16"/></w:rPr></w:pPr>)";
   const auto alone = events_of(
       "docx",
-      word_document(around("1", "<w:p>" + words("☒") + "</w:p>") + "<w:p>" + words("x") +
+      word_document(around("1", "<w:p>" + sized + words("☒") + "</w:p>") + "<w:p>" + words("x") +
                     "</w:p><w:tbl><w:tblGrid><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"3000\"/></w:tblGrid><w:tr>" +
-                    around("0", "<w:tc><w:p>" + words("☐") + "</w:p></w:tc>") + "<w:tc><w:p>" + words("y") +
+                    around("0", "<w:tc><w:p>" + sized + words("☐") + "</w:p></w:tc>") + "<w:tc><w:p>" + words("y") +
                     "</w:p></w:tc></w:tr></w:tbl><w:p/>"),
       "all-but-pages");
   const auto lines = paragraphs_of(alone);
@@ -842,6 +843,27 @@ void verify_marks_in_cells() {
 
 // Whether a box is checked is hidden with its mark, and the break between two
 // paragraphs of a frame is no mark.
+// Outside cells a clearing line break is a marker, whether or not markers are asked for.
+void verify_breaks_outside_cells() {
+  const std::string broken = words("one") + R"(<w:r><w:br w:type="textWrapping" w:clear="all"/></w:r>)" + words("two");
+  const std::string document = word_document(
+      R"(<w:p><w:pPr><w:framePr w:w="3000" w:h="1500" w:hRule="exact" w:hAnchor="page" w:x="3000" w:y="3000"/></w:pPr>)" + broken +
+          "</w:p><w:p>" + words("body") + R"(<w:r><w:footnoteReference w:id="2"/></w:r></w:p>)",
+      "", R"(<w:footnote w:id="2"><w:p>)" + broken + "</w:p></w:footnote>");
+  for (const char* parts : {"6,13", "all-but-pages"}) {
+    int found = 0;
+    for (const auto& event : events_of("docx", document, parts)) {
+      if (!event.has_footnote() && !event.has_text_frame()) continue;
+      const auto& runs = event.has_footnote() ? event.footnote().runs() : event.text_frame().runs();
+      std::string text;
+      for (const auto& run : runs) text += run.text();
+      require(text == "onetwo", std::string("the runs do not depend on the parts, with ") + parts + ": " + text);
+      found++;
+    }
+    require(found == 2, "the note and the frame arrive");
+  }
+}
+
 void verify_state_of_hidden_boxes() {
   const std::string box = R"(<w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val="1"/></w14:checkbox></w:sdtPr><w:sdtContent>)" +
                           words("☒") + "</w:sdtContent></w:sdt>";
@@ -857,6 +879,13 @@ void verify_state_of_hidden_boxes() {
   for (const auto& event : events_of("docx", word_document(line + table + "<w:p/>"), "all-but-pages", options)) {
     if (event.has_paragraph() && event.paragraph().index() == 0) check(event.paragraph().runs());
     if (event.has_table()) check(event.table().cells(0).paragraphs(0).runs());
+  }
+  // Nor does the label in the control tell it.
+  std::string labeled = line;
+  labeled.insert(labeled.find("</w:sdtContent>"), "<w:r><w:rPr><w:b/></w:rPr><w:t> Yes</w:t></w:r>");
+  for (const auto& event : events_of("docx", word_document(labeled + "<w:p/>"), "all-but-pages", options)) {
+    if (!event.has_paragraph() || event.paragraph().index() != 0) continue;
+    for (const auto& run : event.paragraph().runs()) require(!run.has_checked(), "the state shows on: " + run.text());
   }
   const std::string framed = R"(<w:p><w:pPr><w:framePr w:w="3000" w:h="1500" w:hRule="exact" w:hAnchor="page" w:x="3000" w:y="3000"/></w:pPr>)";
   bool frame = false;
@@ -887,6 +916,19 @@ void verify_redaction_in_cells() {
     const std::string text = run_text(event.table().cells(0).paragraphs(0));
     require(text == "█████r left" && text == event.table().cells(0).text(), "the cell hides the name, got: " + text);
   }
+  // The name of a section in a cell is not given out, so it refuses nothing.
+  span->set_char_start(5);
+  span->set_char_end(6);
+  bool table = false;
+  for (const auto& event : events_of("fodt", commented_document("Save 1 now</text:p><table:table xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\"><table:table-column/>"
+           "<table:table-row><table:table-cell><text:section text:name=\"Section1\"><text:p>in 1</text:p></text:section>"
+           "</table:table-cell></table:table-row></table:table><text:p>end", ""), "all-but-pages", options)) {
+    if (!event.has_table()) continue;
+    table = true;
+    require(run_text(event.table().cells(0).paragraphs(0)) == "in █" && event.table().cells(0).paragraphs(0).section().empty(),
+            "the text of a section in a cell is hidden");
+  }
+  require(table, "the table with a section arrives");
 }
 
 }  // namespace
@@ -919,6 +961,7 @@ int main(int argc, char** argv) {
   check("cells", verify_runs_in_cells);
   check("cell-redaction", verify_redaction_in_cells);
   check("cell-marks", verify_marks_in_cells);
+  check("breaks-outside-cells", verify_breaks_outside_cells);
   check("hidden-boxes", verify_state_of_hidden_boxes);
   require(found, "no check is named " + only);
   std::println("hidden_text_test OK");

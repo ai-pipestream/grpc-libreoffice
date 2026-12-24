@@ -1146,8 +1146,8 @@ message TableCellData {
   // Column span of the cell, derived from the distance to the next cell
   // name in the same row: 1 when the cell is not merged horizontally.
   int32 column_span = 7;
-  // The cell's paragraphs with their runs, as in the body, without positions;
-  // index counts in the cell. A table in the cell is not among them.
+  // The cell's paragraphs with their runs, as in the body, without positions
+  // and section; index counts in the cell. A table in it is not among them.
   repeated Paragraph paragraphs = 8;
 }
 

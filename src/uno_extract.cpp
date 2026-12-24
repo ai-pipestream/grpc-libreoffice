@@ -932,7 +932,7 @@ void fill_runs(const Reference<css::container::XEnumerationAccess>& paragraph,
                const std::string& label,
                google::protobuf::RepeatedPtrField<officev1::TextRun>* runs,
                int64_t* offset, MarkerCollector* marks, Warner& warner,
-               int depth = 0);
+               bool in_cell = false, int depth = 0);
 
 // Maps the office core's redline type name to the wire enum; unmatched
 // types stay UNSPECIFIED with the verbatim name on the wire.
@@ -1955,11 +1955,13 @@ void fill_field_run(const Reference<css::text::XTextRange>& range,
 // runs are outside the body flow and carry char_offset -1; otherwise *offset is
 // the position in the annotation text space and advances by each run's length.
 // A field gives its result as a tagged run. marks, when non-null, observes the
-// other portions and the walked run text.
+// other portions and the walked run text. In a cell the mark of a note and a
+// clearing line break are runs: a cell has no other place for them.
 void fill_runs(const Reference<css::container::XEnumerationAccess>& paragraph,
                const std::string& label,
                google::protobuf::RepeatedPtrField<officev1::TextRun>* runs,
-               int64_t* offset, MarkerCollector* marks, Warner& warner, int depth) {
+               int64_t* offset, MarkerCollector* marks, Warner& warner, bool in_cell,
+               int depth) {
   Reference<css::container::XEnumeration> portions = paragraph->createEnumeration();
   const int first = runs->size();
   int portion_index = 0;
@@ -1983,13 +1985,14 @@ void fill_runs(const Reference<css::container::XEnumerationAccess>& paragraph,
           beside_nested = true;
           if (inner.is() && depth < kMaxPortionNesting) {
             const int before = runs->size();
-            fill_runs(inner, label, runs, offset, marks, warner, depth + 1);
+            fill_runs(inner, label, runs, offset, marks, warner, in_cell, depth + 1);
             const std::optional<bool> checked = checkbox_state(portion_type, props);
-            for (int i = before; checked && i < runs->size(); i++) {
-              // A mark that a redaction hides says nothing.
-              if (!runs->Get(i).text().contains("█")) {
-                runs->Mutable(i)->set_checked(*checked);
-              }
+            // A mark that a redaction hides says nothing, nor does its label.
+            const bool hidden = std::any_of(runs->begin() + before, runs->end(), [](const officev1::TextRun& run) {
+              return run.text().contains("█");
+            });
+            for (int i = before; checked && !hidden && i < runs->size(); i++) {
+              runs->Mutable(i)->set_checked(*checked);
             }
           } else {
             warner.lose(label + " has a content control whose text cannot be walked");
@@ -1998,7 +2001,7 @@ void fill_runs(const Reference<css::container::XEnumerationAccess>& paragraph,
         }
         if (marks != nullptr) {
           marks->on_portion(portion_type, range, props, offset);
-        } else if (offset == nullptr && (portion_type == "Footnote" || portion_type == "LineBreak")) {
+        } else if (in_cell && (portion_type == "Footnote" || portion_type == "LineBreak")) {
           officev1::TextRun* run = runs->Add();
           run->set_text(mark_text(portion_type, range, props));
           run->set_char_length(codepoints(run->text()));
@@ -2034,10 +2037,16 @@ void fill_runs(const Reference<css::container::XEnumerationAccess>& paragraph,
                   error);
     }
   }
-  if (depth > 0 || runs->size() != first + 1) return;
-  // A single character can be the mark of a checkbox around the paragraph.
-  officev1::TextRun* only = runs->Mutable(first);
-  if (only->has_checked() || only->char_length() != 1 || only->text() == "█") return;
+  if (depth > 0) return;
+  // A single character can be the mark of a checkbox around the paragraph. An
+  // empty run follows it when the paragraph's end has a format of its own.
+  officev1::TextRun* only = nullptr;
+  for (int i = first; i < runs->size(); i++) {
+    if (runs->Get(i).text().empty()) continue;
+    if (only != nullptr) return;
+    only = runs->Mutable(i);
+  }
+  if (only == nullptr || only->has_checked() || only->char_length() != 1 || only->text() == "█") return;
   try {
     if (const std::optional<bool> checked = checkbox_state(paragraph)) only->set_checked(*checked);
   } catch (const css::uno::Exception& error) {
@@ -2054,7 +2063,8 @@ bool fill_paragraph(const css::uno::Any& element, int32_t index,
                     const Reference<css::text::XTextViewCursor>& cursor,
                     CaretSpace* space, int64_t* offset, SelectionProbe* probe,
                     MarkerCollector* marks, officev1::Paragraph* out,
-                    ListLabels* labels, Warner& warner, const std::string& where = "") {
+                    ListLabels* labels, Warner& warner, bool in_cell = false,
+                    const std::string& where = "") {
   Reference<css::container::XEnumerationAccess> paragraph(element, UNO_QUERY);
   Reference<css::text::XTextRange> range(element, UNO_QUERY);
   if (!paragraph.is() || !range.is()) return false;
@@ -2080,7 +2090,8 @@ bool fill_paragraph(const css::uno::Any& element, int32_t index,
     try {
       Reference<css::container::XNamed> section;
       props->getPropertyValue("TextSection") >>= section;
-      if (section.is()) out->set_section(utf8(section->getName()));
+      // The name of a section in a cell would refuse a redaction of its text.
+      if (section.is() && !in_cell) out->set_section(utf8(section->getName()));
       sal_Int16 page_number_offset = 0;
       if (props->getPropertyValue("PageNumberOffset") >>= page_number_offset) {
         out->set_page_number_offset(page_number_offset);
@@ -2103,7 +2114,7 @@ bool fill_paragraph(const css::uno::Any& element, int32_t index,
     measure_line_boundaries(cursor, range->getStart(), range->getEnd(), space,
                             label, out->mutable_line_rects(), warner);
   }
-  fill_runs(paragraph, label, out->mutable_runs(), offset, marks, warner);
+  fill_runs(paragraph, label, out->mutable_runs(), offset, marks, warner, in_cell);
   if (offset != nullptr) {
     *offset += 1;  // The newline after each body paragraph.
     if (marks != nullptr) marks->on_paragraph_break();
@@ -2121,7 +2132,7 @@ void fill_cell_paragraphs(const Reference<css::text::XText>& cell, const std::st
     // What is no paragraph is a table in the cell.
     officev1::Paragraph paragraph;
     if (fill_paragraph(elements->nextElement(), out->paragraphs_size(), {}, nullptr, nullptr, nullptr, nullptr,
-                       &paragraph, labels, warner, label + " ")) {
+                       &paragraph, labels, warner, true, label + " ")) {
       *out->add_paragraphs() = std::move(paragraph);
     }
   }
