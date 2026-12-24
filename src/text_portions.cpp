@@ -1,5 +1,6 @@
 #include "text_portions.h"
 
+#include <com/sun/star/beans/PropertyValue.hpp>
 #include <com/sun/star/container/XEnumeration.hpp>
 #include <com/sun/star/container/XNameAccess.hpp>
 #include <com/sun/star/container/XNamed.hpp>
@@ -135,6 +136,25 @@ std::optional<bool> checkbox_state(const rtl::OUString& type, const Reference<cs
   if (!control.is() || !(control->getPropertyValue("Checkbox") >>= checkbox) || !checkbox) return std::nullopt;
   control->getPropertyValue("Checked") >>= checked;
   return checked;
+}
+
+std::optional<bool> checkbox_state(const Reference<css::container::XEnumerationAccess>& paragraph) {
+  const Reference<css::beans::XPropertySet> props(paragraph, UNO_QUERY);
+  if (!props.is() || !props->getPropertySetInfo()->hasPropertyByName("ParaInteropGrabBag")) return std::nullopt;
+  const auto entry = [](const css::uno::Any& list, const char* name) {
+    css::uno::Sequence<css::beans::PropertyValue> values;
+    list >>= values;
+    for (const css::beans::PropertyValue& value : values) {
+      if (value.Name.equalsAscii(name)) return value.Value;
+    }
+    return css::uno::Any();
+  };
+  const css::uno::Any control = entry(props->getPropertyValue("ParaInteropGrabBag"), "SdtPr");
+  const css::uno::Any checkbox = entry(control, "ooxml:CT_SdtPr_checkbox");
+  if (!checkbox.hasValue()) return std::nullopt;
+  rtl::OUString checked;
+  entry(checkbox, "ooxml:CT_SdtCheckbox_checked") >>= checked;
+  return checked == "1" || checked == "true" || checked == "on";
 }
 
 std::string mark_text(const rtl::OUString& type, const Reference<css::text::XTextRange>& range,

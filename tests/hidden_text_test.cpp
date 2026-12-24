@@ -77,6 +77,27 @@ void verify_content_controls_are_read() {
   require(paragraphs[4].runs_size() == 2 && paragraphs[4].runs(0).has_checked() && !paragraphs[4].runs(0).checked(),
           "the mark of an empty checkbox says so");
   require(!paragraphs[0].runs(1).has_checked(), "the text of another control is no checkbox");
+  // Word puts a box that is alone around its paragraph or its cell.
+  const auto around = [](const char* state, const std::string& inside) {
+    return R"(<w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val=")" + std::string(state) + R"("/></w14:checkbox></w:sdtPr><w:sdtContent>)" + inside +
+           "</w:sdtContent></w:sdt>";
+  };
+  const auto alone = events_of(
+      "docx",
+      word_document(around("1", "<w:p>" + words("☒") + "</w:p>") + "<w:p>" + words("x") +
+                    "</w:p><w:tbl><w:tblGrid><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"3000\"/></w:tblGrid><w:tr>" +
+                    around("0", "<w:tc><w:p>" + words("☐") + "</w:p></w:tc>") + "<w:tc><w:p>" + words("y") +
+                    "</w:p></w:tc></w:tr></w:tbl><w:p/>"),
+      "all-but-pages");
+  const auto lines = paragraphs_of(alone);
+  require(lines[0].runs(0).has_checked() && lines[0].runs(0).checked() && !lines[1].runs(0).has_checked(),
+          "a box around a paragraph says that it is checked, and the next paragraph has none");
+  for (const auto& event : alone) {
+    if (!event.has_table()) continue;
+    const auto& mark = event.table().cells(0).paragraphs(0).runs(0);
+    require(mark.has_checked() && !mark.checked() && !event.table().cells(1).paragraphs(0).runs(0).has_checked(),
+            "a box around a cell says that it is not checked");
+  }
   require(run_text(paragraphs[2]) == "outer inner end",
           "a control inside a control is read, got: " + run_text(paragraphs[2]));
   require(run_text(paragraphs[3]) == "link after",

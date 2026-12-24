@@ -1961,6 +1961,7 @@ void fill_runs(const Reference<css::container::XEnumerationAccess>& paragraph,
                google::protobuf::RepeatedPtrField<officev1::TextRun>* runs,
                int64_t* offset, MarkerCollector* marks, Warner& warner, int depth) {
   Reference<css::container::XEnumeration> portions = paragraph->createEnumeration();
+  const int first = runs->size();
   int portion_index = 0;
   bool beside_nested = depth > 0;
   while (portions->hasMoreElements()) {
@@ -2033,6 +2034,15 @@ void fill_runs(const Reference<css::container::XEnumerationAccess>& paragraph,
                   error);
     }
   }
+  if (depth > 0 || runs->size() != first + 1) return;
+  // A single character can be the mark of a checkbox around the paragraph.
+  officev1::TextRun* only = runs->Mutable(first);
+  if (only->has_checked() || only->char_length() != 1 || only->text() == "█") return;
+  try {
+    if (const std::optional<bool> checked = checkbox_state(paragraph)) only->set_checked(*checked);
+  } catch (const css::uno::Exception& error) {
+    warner.warn(label + " checkbox query failed", error);
+  }
 }
 
 // Fills one Paragraph event from a body or header/footer text element.
@@ -2044,11 +2054,11 @@ bool fill_paragraph(const css::uno::Any& element, int32_t index,
                     const Reference<css::text::XTextViewCursor>& cursor,
                     CaretSpace* space, int64_t* offset, SelectionProbe* probe,
                     MarkerCollector* marks, officev1::Paragraph* out,
-                    ListLabels* labels, Warner& warner) {
+                    ListLabels* labels, Warner& warner, const std::string& where = "") {
   Reference<css::container::XEnumerationAccess> paragraph(element, UNO_QUERY);
   Reference<css::text::XTextRange> range(element, UNO_QUERY);
   if (!paragraph.is() || !range.is()) return false;
-  std::string label = "paragraph " + std::to_string(index);
+  std::string label = where + "paragraph " + std::to_string(index);
   out->set_index(index);
   out->set_page_index(-1);
   out->set_list_level(-1);
@@ -2111,7 +2121,7 @@ void fill_cell_paragraphs(const Reference<css::text::XText>& cell, const std::st
     // What is no paragraph is a table in the cell.
     officev1::Paragraph paragraph;
     if (fill_paragraph(elements->nextElement(), out->paragraphs_size(), {}, nullptr, nullptr, nullptr, nullptr,
-                       &paragraph, labels, warner)) {
+                       &paragraph, labels, warner, label + " ")) {
       *out->add_paragraphs() = std::move(paragraph);
     }
   }
