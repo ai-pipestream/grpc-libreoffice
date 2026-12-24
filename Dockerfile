@@ -22,7 +22,7 @@ COPY . .
 RUN cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGRLIBRE_WERROR=ON \
     && cmake --build build \
     && ctest --test-dir build --output-on-failure \
-         -R 'event-frame-test|png-encode-test|worker-runner-test|worker-render-test|render-service-test|docling-map-test|metafile-picture-test|hidden-text-test|symbol-font-test'
+         -R 'event-frame-test|png-encode-test|worker-runner-test|worker-render-test|render-service-test|docling-map-test|metafile-picture-test|hidden-text-test|list-label-test|symbol-font-test'
 # The license texts of everything statically linked into the two binaries:
 # gRPC and the dependencies it bundles (abseil, protobuf with upb, RE2,
 # c-ares, BoringSSL, zlib, utf8_range, address_sorting, xxHash), libwebp,

@@ -18,6 +18,9 @@ struct PartSelection {
   // Bitmask keyed by DocumentPart value; bit 0 is never set because
   // DOCUMENT_PART_UNSPECIFIED entries are ignored.
   std::uint32_t mask = 0;
+  // The texts a redaction hides, to keep out of what is put together from the
+  // document's text only when it is read.
+  std::vector<std::string> hidden;
 
   // Whether the caller asked for the given DocumentPart value.
   bool wants(int part) const {

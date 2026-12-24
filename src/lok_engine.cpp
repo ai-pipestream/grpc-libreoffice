@@ -799,8 +799,10 @@ int run_render(const RenderOptions& options, int out_fd, std::string* error) {
     std::string extraction_failure;
     int incomplete_items = 0;
     if (ok) {
+      PartSelection parts = options.parts;
+      parts.hidden = redaction.redacted;
       typed = emit_typed_content(
-          options.parts, probe_ptr,
+          parts, probe_ptr,
           [&](const google::protobuf::MessageLite& event) {
             std::string where;
             if (carries_redacted_text(event, redaction.redacted, &where)) {

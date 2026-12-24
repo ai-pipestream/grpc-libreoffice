@@ -1226,11 +1226,9 @@ void DoclingMapper::on_paragraph(const officev1::Paragraph& paragraph) {
                                   paragraph.page_number_offset());
   }
   std::string text = concat_runs(paragraph.runs());
-  long long length = runs_length(paragraph.runs());
   // Provenance charspans are 0-indexed within the item's own text; the
   // document-absolute paragraph offset stays on the office wire only.
-  const long long span_start = 0;
-  const long long span_end = length;
+  const long long length = runs_length(paragraph.runs());
   TextHandle handle;
   if (paragraph.style() == "Title") {
     handle = add_text(TextKind::kTitle, docv1::DOC_ITEM_LABEL_TITLE,
@@ -1243,6 +1241,8 @@ void DoclingMapper::on_paragraph(const officev1::Paragraph& paragraph) {
   } else if (paragraph.list_level() >= 0) {
     handle = add_text(TextKind::kList, docv1::DOC_ITEM_LABEL_LIST_ITEM,
                       docv1::CONTENT_LAYER_BODY, "#/body");
+    handle.item->mutable_list_item()->set_enumerated(paragraph.list_numbered());
+    if (!paragraph.list_label().empty()) handle.item->mutable_list_item()->set_marker(paragraph.list_label());
   } else {
     handle = add_text(TextKind::kText, docv1::DOC_ITEM_LABEL_TEXT,
                       docv1::CONTENT_LAYER_BODY, "#/body");
@@ -1263,11 +1263,10 @@ void DoclingMapper::on_paragraph(const officev1::Paragraph& paragraph) {
          handle.ref});
   }
   if (!paragraph.line_rects().empty()) {
-    add_line_prov(handle.base->mutable_prov(), paragraph.line_rects(),
-                  span_start, span_end);
+    add_line_prov(handle.base->mutable_prov(), paragraph.line_rects(), 0, length);
   } else {
     add_caret_prov(handle.base->mutable_prov(), paragraph.page_index(),
-                   paragraph.start(), paragraph.end(), span_start, span_end);
+                   paragraph.start(), paragraph.end(), 0, length);
   }
 }
 

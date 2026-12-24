@@ -75,12 +75,14 @@ namespace {
 constexpr sal_Unicode kNumberName = 1;
 }  // namespace
 
-rtl::OUString without_number_names(const rtl::OUString& format, std::vector<rtl::OUString>* names) {
+rtl::OUString without_number_names(const rtl::OUString& format, sal_Int32 levels, std::vector<rtl::OUString>* names) {
   rtl::OUStringBuffer text;
   for (sal_Int32 at = 0; at < format.getLength();) {
     sal_Int32 end = at + 1;
     while (format[at] == '%' && end < format.getLength() && format[end] >= '0' && format[end] <= '9') end++;
-    if (end > at + 1 && end < format.getLength() && format[end] == '%') {
+    const bool plain = end > at + 1 && end < at + 4 && format[at + 1] != '0';
+    const sal_Int32 level = plain ? format.copy(at + 1, end - at - 1).toInt32() : 0;
+    if (level > 0 && level <= levels && end < format.getLength() && format[end] == '%') {
       names->push_back(format.copy(at, end + 1 - at));
       text.append(kNumberName);
       at = end + 1;
@@ -102,6 +104,59 @@ rtl::OUString with_number_names(const rtl::OUString& text, const std::vector<rtl
     }
   }
   return format.makeStringAndClear();
+}
+
+Intervals numbers_of_label(const CodePoints& label, const rtl::OUString& format, sal_Int32 levels) {
+  std::vector<rtl::OUString> names;
+  CodePoints authored = code_points(without_number_names(format, levels, &names));
+  if (names.empty()) return {};
+  const auto name = static_cast<char32_t>(kNumberName);
+  const CodePoints before = authored.substr(0, authored.find(name));
+  const CodePoints after = authored.substr(authored.rfind(name) + 1);
+  if (label.size() < before.size() + after.size() || !label.starts_with(before) || !label.ends_with(after)) return {};
+  // The texts between two numbers, and where they are from the front on. When
+  // they are elsewhere from the back on, one of them can also be in a number.
+  const size_t end = label.size() - after.size();
+  authored = authored.substr(before.size(), authored.size() - before.size() - after.size());
+  std::vector<CodePoints> texts;
+  Intervals numbers;
+  size_t at = before.size();
+  for (size_t from = 1; from < authored.size();) {
+    const size_t next = authored.find(name, from);
+    const CodePoints text = authored.substr(from, next - from);
+    from = next + 1;
+    if (text.empty()) continue;
+    const size_t found = label.find(text, at);
+    if (found == CodePoints::npos || found + text.size() > end) return {};
+    numbers.emplace_back(at, found);
+    at = found + text.size();
+    texts.push_back(text);
+  }
+  numbers.emplace_back(at, end);
+  size_t last = end;
+  for (size_t i = texts.size(); i-- > 0;) {
+    if (label.rfind(texts[i], last - texts[i].size()) != numbers[i].second) return {};
+    last = numbers[i].second;
+  }
+  return numbers;
+}
+
+Intervals covered_in_label(const CodePoints& shown, const CodePoints& stored, const Intervals& numbers,
+                           const std::vector<CodePoints>& pieces) {
+  Intervals covered;
+  for (const CodePoints& text : {shown, stored}) {
+    for (const CodePoints& piece : pieces) {
+      if (piece.empty()) continue;
+      for (size_t at = text.find(piece); at != CodePoints::npos; at = text.find(piece, at + 1)) {
+        const size_t end = at + piece.size();
+        const bool counted = std::ranges::any_of(numbers, [&](const auto& number) {
+          return number.first <= at && end <= number.second;
+        });
+        if (!counted) covered.emplace_back(at, end);
+      }
+    }
+  }
+  return merged(std::move(covered));
 }
 
 }  // namespace grlibre
