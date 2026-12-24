@@ -810,8 +810,8 @@ message Paragraph {
   // Present when the office core failed part way through this paragraph; what
   // it could not read, such as a text portion, is missing.
   ExtractionGap gap = 13;
-  // The label a list item shows before its text, for example "1.", "(b)" or a
-  // bullet; empty when it shows none, or a picture.
+  // The label a list item shows before its text ("1.", a bullet); empty for none
+  // or a picture. Its number counts items with a tracked deletion too.
   string list_label = 14;
   // True when the label counts, false for a bullet.
   bool list_numbered = 15;

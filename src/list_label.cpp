@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <array>
+#include <string>
+#include <string_view>
 
 #include <com/sun/star/container/XIndexAccess.hpp>
 #include <com/sun/star/style/NumberingType.hpp>
@@ -17,29 +19,48 @@ using css::uno::Reference;
 
 namespace {
 
-// The bullets that word processors offer from the Wingdings font, which they
-// store as codes of the private use area.
-constexpr std::array<std::pair<char16_t, char16_t>, 20> kWingdings = {{
-    {0xF046, u'\u261E'}, {0xF06C, u'\u25CF'}, {0xF06E, u'\u25A0'}, {0xF06F, u'\u25A1'}, {0xF071, u'\u2751'},
-    {0xF072, u'\u2752'}, {0xF075, u'\u25C6'}, {0xF076, u'\u2756'}, {0xF077, u'\u2B25'}, {0xF09F, u'\u2022'},
-    {0xF0A7, u'\u25AA'}, {0xF0A8, u'\u25FB'}, {0xF0AB, u'\u2605'}, {0xF0D8, u'\u27A2'}, {0xF0E0, u'\u2192'},
-    {0xF0E8, u'\u2794'}, {0xF0F0, u'\u21E8'}, {0xF0FC, u'\u2713'}, {0xF0FD, u'\u2612'}, {0xF0FE, u'\u2611'},
+struct Bullet {
+  std::string_view font;
+  char16_t code;
+  char16_t shown;
+};
+
+// The bullets that word processors offer from fonts of signs, which documents
+// store as codes of those fonts. A font of one byte has its codes shifted into
+// the private use area, or as they are.
+constexpr std::array<Bullet, 35> kBullets = {{
+    {"wingdings", 0xF046, u'☞'},   {"wingdings", 0xF06C, u'●'},   {"wingdings", 0xF06E, u'■'},
+    {"wingdings", 0xF06F, u'□'},   {"wingdings", 0xF070, u'❐'},   {"wingdings", 0xF071, u'❑'},
+    {"wingdings", 0xF072, u'❒'},   {"wingdings", 0xF073, u'⬧'},   {"wingdings", 0xF074, u'⧫'},
+    {"wingdings", 0xF075, u'◆'},   {"wingdings", 0xF076, u'❖'},   {"wingdings", 0xF077, u'⬥'},
+    {"wingdings", 0xF09F, u'•'},   {"wingdings", 0xF0A1, u'○'},   {"wingdings", 0xF0A4, u'◉'},
+    {"wingdings", 0xF0A7, u'▪'},   {"wingdings", 0xF0A8, u'◻'},   {"wingdings", 0xF0AB, u'★'},
+    {"wingdings", 0xF0D8, u'➢'},   {"wingdings", 0xF0E0, u'→'},   {"wingdings", 0xF0E8, u'➔'},
+    {"wingdings", 0xF0F0, u'⇨'},   {"wingdings", 0xF0FB, u'✗'},   {"wingdings", 0xF0FC, u'✓'},
+    {"wingdings", 0xF0FD, u'☒'},   {"wingdings", 0xF0FE, u'☑'},   {"wingdings 2", 0xF050, u'✓'},
+    {"wingdings 2", 0xF052, u'☑'}, {"wingdings 2", 0xF0A3, u'□'}, {"webdings", 0xF034, u'▸'},
+    {"starbats", 0xF095, u'•'},    {"opensymbol", 0xE00A, u'■'},  {"opensymbol", 0xE00B, u'□'},
+    {"opensymbol", 0xE00C, u'◆'},  {"starsymbol", 0xE00A, u'■'},
 }};
 
-// The bullet as the font shows it, where that is Wingdings and the bullet one
-// of the common ones; the bullet itself otherwise.
-rtl::OUString wingdings_bullet(const rtl::OUString& bullet, const rtl::OUString& font) {
-  if (bullet.getLength() != 1 || font.getToken(0, ';') != "Wingdings") return bullet;
-  const auto found = std::ranges::find(kWingdings, bullet[0], &std::pair<char16_t, char16_t>::first);
-  return found == kWingdings.end() ? bullet : rtl::OUString(found->second);
+// The bullet as its font shows it, where the table above has it; the bullet
+// itself otherwise.
+rtl::OUString bullet_in(const rtl::OUString& bullet, const rtl::OUString& font) {
+  if (bullet.getLength() != 1) return bullet;
+  // How the office core has a bullet without a character.
+  if (bullet[0] == 0) return rtl::OUString();
+  const std::string name = utf8(font.getToken(0, ';').toAsciiLowerCase());
+  const char16_t code = bullet[0] >= 0x20 && bullet[0] <= 0xFF ? static_cast<char16_t>(bullet[0] + 0xF000) : bullet[0];
+  const auto found = std::ranges::find_if(kBullets, [&](const Bullet& known) {
+    return known.code == code && known.font == name;
+  });
+  return found == kBullets.end() ? bullet : rtl::OUString(found->shown);
 }
 
 }  // namespace
 
 const ListLabels::Level& ListLabels::level_of(const Reference<css::beans::XPropertySet>& paragraph,
-                                              sal_Int16 level) {
-  rtl::OUString style;
-  paragraph->getPropertyValue("NumberingStyleName") >>= style;
+                                              const rtl::OUString& style, sal_Int16 level) {
   if (const auto known = levels_.find({style, level}); known != levels_.end()) return known->second;
   Level read;
   Reference<css::container::XIndexAccess> rules;
@@ -55,12 +76,29 @@ const ListLabels::Level& ListLabels::level_of(const Reference<css::beans::XPrope
   }
   read.numbered = type != NumberingType::CHAR_SPECIAL && type != NumberingType::BITMAP
                   && type != NumberingType::NUMBER_NONE;
+  read.none = type == NumberingType::NUMBER_NONE;
   if (type == NumberingType::CHAR_SPECIAL) {
-    read.bullet = utf8(wingdings_bullet(bullet, font));
-    read.symbol_font = is_symbol_font(utf8(font));
-    read.symbol_bullet = symbol_text(read.bullet);
+    // A bullet's own font goes before every other.
+    read.own_font = !font.isEmpty();
+    read.bullet = utf8(bullet_in(bullet, font));
+    if (is_symbol_font(utf8(font))) read.bullet = symbol_text(read.bullet);
   }
   return levels_.emplace(std::pair(style, level), std::move(read)).first->second;
+}
+
+int32_t ListLabels::number_of(const rtl::OUString& list, const rtl::OUString& style, sal_Int16 level) {
+  const auto known = lists_.find({list, style});
+  if (known != lists_.end()) return latest_[list] = known->second;
+  // A deeper level can have a list style of its own inside the same list.
+  if (const auto around = latest_.find(list); level > 0 && around != latest_.end()) return around->second;
+  const auto number = static_cast<int32_t>(lists_.size()) + 1;
+  lists_.emplace(std::pair(list, style), number);
+  return latest_[list] = number;
+}
+
+bool ListLabels::in_symbol_font(const Reference<css::beans::XPropertySet>& paragraph, const Level& level) {
+  if (!styles_.is()) styles_ = character_styles(document_);
+  return level_in_symbol_font(level.rules, label_in_symbol_font(paragraph, styles_), styles_);
 }
 
 void ListLabels::read(const Reference<css::beans::XPropertySet>& paragraph,
@@ -71,20 +109,27 @@ void ListLabels::read(const Reference<css::beans::XPropertySet>& paragraph,
   sal_Int16 level = 0;
   paragraph->getPropertyValue("NumberingLevel") >>= level;
   out->set_list_level(level);
-  rtl::OUString text;
-  paragraph->getPropertyValue("ListId") >>= text;
-  out->set_list_number(lists_.try_emplace(text, static_cast<int32_t>(lists_.size()) + 1).first->second);
-  const Level& rules = level_of(paragraph, level);
-  out->set_list_numbered(rules.numbered);
-  if (rules.bullet.empty()) {
+  rtl::OUString list;
+  rtl::OUString style;
+  paragraph->getPropertyValue("ListId") >>= list;
+  paragraph->getPropertyValue("NumberingStyleName") >>= style;
+  const Level& rules = level_of(paragraph, style, level);
+  std::string label = rules.bullet;
+  if (label.empty()) {
+    rtl::OUString text;
     paragraph->getPropertyValue("ListLabelString") >>= text;
-    out->set_list_label(utf8(text));
-    return;
+    label = utf8(text);
   }
-  const bool in_symbol = rules.bullet != rules.symbol_bullet
-                         && (rules.symbol_font
-                             || level_in_symbol_font(rules.rules, label_in_symbol_font(paragraph, styles_), styles_));
-  out->set_list_label(in_symbol ? rules.symbol_bullet : rules.bullet);
+  if (!rules.own_font) {
+    std::string symbols = symbol_text(label);
+    if (symbols != label && in_symbol_font(paragraph, rules)) label = std::move(symbols);
+  }
+  out->set_list_label(label);
+  out->set_list_numbered(rules.numbered);
+  // Every heading of an OpenDocument text is in the outline's list, also one
+  // without a number.
+  const bool plain_heading = rules.none && label.empty() && out->outline_level() > 0;
+  if (!list.isEmpty() && !plain_heading) out->set_list_number(number_of(list, style, level));
 }
 
 }  // namespace grlibre

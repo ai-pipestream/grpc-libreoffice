@@ -12,6 +12,7 @@
 #include <com/sun/star/container/XNameAccess.hpp>
 #include <com/sun/star/uno/Reference.hxx>
 #include <com/sun/star/uno/Sequence.hxx>
+#include <com/sun/star/uno/XInterface.hpp>
 #include <rtl/ustring.hxx>
 
 #include "ai/pipestream/office/v1/office_service.pb.h"
@@ -20,11 +21,11 @@ namespace grlibre {
 
 class ListLabels {
  public:
-  // styles are the document's character styles, which decide a bullet's font.
-  explicit ListLabels(css::uno::Reference<css::container::XNameAccess> styles) : styles_(std::move(styles)) {}
+  // The document's character styles decide the font of some labels.
+  explicit ListLabels(css::uno::Reference<css::uno::XInterface> document) : document_(std::move(document)) {}
 
-  // Fills the list fields of a paragraph from its properties. Throws what the
-  // office core throws.
+  // Fills the list fields of a paragraph from its properties; its outline level
+  // is set already. Throws what the office core throws.
   void read(const css::uno::Reference<css::beans::XPropertySet>& paragraph,
             ai::pipestream::office::v1::Paragraph* out);
 
@@ -32,22 +33,28 @@ class ListLabels {
   struct Level {
     css::uno::Sequence<css::beans::PropertyValue> rules;
     bool numbered = false;
-    // The bullet's own font is the Symbol font.
-    bool symbol_font = false;
-    // The bullet as it is stored, or as Wingdings shows it, and as the Symbol
-    // font shows it.
+    // The level numbers nothing and has no bullet.
+    bool none = false;
+    // The bullet, and whether the level names its font. It is shown in that
+    // font then, whatever the styles say.
     std::string bullet;
-    std::string symbol_bullet;
+    bool own_font = false;
   };
-  const Level& level_of(const css::uno::Reference<css::beans::XPropertySet>& paragraph, sal_Int16 level);
+  const Level& level_of(const css::uno::Reference<css::beans::XPropertySet>& paragraph, const rtl::OUString& style,
+                        sal_Int16 level);
+  int32_t number_of(const rtl::OUString& list, const rtl::OUString& style, sal_Int16 level);
+  bool in_symbol_font(const css::uno::Reference<css::beans::XPropertySet>& paragraph, const Level& level);
 
+  css::uno::Reference<css::uno::XInterface> document_;
   css::uno::Reference<css::container::XNameAccess> styles_;
   // By list style and level: the rules are a copy of the whole style each time
   // they are asked for.
   std::map<std::pair<rtl::OUString, sal_Int16>, Level> levels_;
-  // The office core's names of the lists, which differ each time it loads the
-  // document, to their numbers.
-  std::map<rtl::OUString, int32_t> lists_;
+  // The number of a list, by the office core's names of the list and its style.
+  // Lists of a Word document that share a definition share the first name and
+  // differ in the second. The names differ each time the document is loaded.
+  std::map<std::pair<rtl::OUString, rtl::OUString>, int32_t> lists_;
+  std::map<rtl::OUString, int32_t> latest_;
 };
 
 }  // namespace grlibre

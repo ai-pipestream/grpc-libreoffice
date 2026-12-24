@@ -4926,7 +4926,7 @@ bool emit_page_styles(const Reference<css::frame::XModel>& model,
     return true;
   }
   if (!styles.is()) return true;
-  ListLabels labels(character_styles(model));
+  ListLabels labels(model);
   for (sal_Int32 i = 0; i < styles->getCount(); i++) {
     Reference<css::style::XStyle> style;
     Reference<css::beans::XPropertySet> props;
@@ -5059,7 +5059,7 @@ bool emit_text_content(const Reference<css::text::XTextDocument>& text_doc,
     Reference<css::container::XEnumeration> elements = body->createEnumeration();
     int32_t paragraph_index = 0;
     int64_t annotation_offset = 0;
-    ListLabels labels(character_styles(text_doc));
+    ListLabels labels(text_doc);
     // When only markers want the body walk, the caret and line-rectangle
     // measurements behind the unselected paragraph part stay skipped.
     Reference<css::text::XTextViewCursor> paragraph_cursor =
@@ -7026,9 +7026,9 @@ void redact_text_document(const Reference<css::text::XTextDocument>& text_doc,
 
 // Fields whose values are the office core's vocabulary rather than
 // anything authored: font names, the names of built-in styles (user-defined
-// style names are rewritten by redact_style_names and checked there),
-// language tags, field and shape service names, media types, class ids,
-// change kinds, and cell addresses. A redacted word that happens to name a
+// style names are rewritten by redact_style_names and checked there), the
+// numbers of list labels (redact_numbering_levels sees to their authored text),
+// language tags, service names, media types, change kinds, and cell addresses. A redacted word that happens to name a
 // built-in style ("Heading", "Strong") or a field ("Page") reveals nothing
 // through them, so they do not count as the text surviving.
 const std::set<std::string>& vocabulary_fields() {
@@ -7037,7 +7037,7 @@ const std::set<std::string>& vocabulary_fields() {
     const std::string package = "ai.pipestream.office.v1.";
     for (const char* field :
          {"TextRun.font", "TextRun.language", "TextRun.field_code",
-          "TextRun.char_style", "Paragraph.style", "PageStyleInfo.name",
+          "TextRun.char_style", "Paragraph.style", "Paragraph.list_label", "PageStyleInfo.name",
           "HeaderFooter.page_style", "Shape.shape_type", "DrawingShape.shape_type",
           "SlideShape.shape_type", "EmbeddedImage.mime_type",
           "EmbeddedObject.clsid", "EmbeddedObject.replacement_mime_type",
