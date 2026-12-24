@@ -42,4 +42,13 @@ CodePoints masked(CodePoints text, const Intervals& intervals);
 rtl::OUString without_number_names(const rtl::OUString& format, std::vector<rtl::OUString>* names);
 rtl::OUString with_number_names(const rtl::OUString& text, const std::vector<rtl::OUString>& names);
 
+// Where the numbers are in a label of that list format; nothing when the label
+// is not of the format.
+Intervals numbers_of_label(const CodePoints& label, const rtl::OUString& format);
+
+// The intervals of a label to hide: those the pieces cover, except where a
+// piece is part of one of the numbers.
+Intervals covered_in_label(const CodePoints& shown, const CodePoints& stored, const rtl::OUString& format,
+                           const std::vector<CodePoints>& pieces);
+
 }  // namespace grlibre

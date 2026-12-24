@@ -894,6 +894,14 @@ void verify_list_labels() {
       R"x(<text:list-style style:name="N"><text:list-level-style-number text:level="1" text:style-name="S" style:num-format="a" style:num-suffix=")"/></text:list-style>)x");
   require_labels("fodt", open,
                  {{"Head", 0, "", false, 0}, {"first", 0, "α)", true, 1}, {"second", 0, "β)", true, 1}, {"plain", 0, "•", false, 2}});
+  // A deeper item can come first, and an item can have a style of its own.
+  const std::string item = "<text:list-item><text:p>";
+  require_labels("fodt",
+                 symbol_text_document(
+                     R"(<text:list text:style-name="B"><text:list-item><text:list text:style-name="N">)" + item + "deep</text:p></text:list-item></text:list></text:list-item>" +
+                         item + R"(dot</text:p></text:list-item></text:list><text:list text:style-name="N">)" + item + R"(one</text:p></text:list-item><text:list-item text:style-override="O"><text:p>two</text:p></text:list-item>)" + item + "three</text:p></text:list-item></text:list>",
+                     R"x(<text:list-style style:name="B"><text:list-level-style-bullet text:level="1" text:bullet-char="•"/></text:list-style><text:list-style style:name="N"><text:list-level-style-number text:level="1" style:num-format="1" style:num-suffix="."/><text:list-level-style-number text:level="2" style:num-format="1" style:num-suffix=":"/></text:list-style><text:list-style style:name="O"><text:list-level-style-number text:level="1" style:num-format="A" style:num-suffix=")"/></text:list-style>)x"),
+                 {{"deep", 1, "1:", true, 1}, {"dot", 0, "•", false, 1}, {"one", 0, "1.", true, 2}, {"two", 0, "B)", true, 2}, {"three", 0, "3.", true, 2}});
 }
 
 // A label shows the characters of its own font.
@@ -925,24 +933,32 @@ void verify_fonts_of_list_labels() {
   require_labels("docx", word_document(body, numbering + uses), expected);
 }
 
-// A hidden number that a list counts too is hidden in the text, and the list
-// still counts.
+// A hidden text is hidden in a label too, unless it is a number that the list
+// counts to.
 void verify_redaction_beside_a_list() {
-  std::string body = "<w:p>" + words("Age 3 years") + "</w:p>";
-  for (const char* text : {"one", "two", "three"}) body += list_item(1, 0, text);
-  officev1::StreamOptions options;
-  officev1::TextSpan* span = options.add_redact_spans();
-  span->set_char_start(4);
-  span->set_char_end(5);
-  const auto read = [&](const std::string& label) {
-    return paragraphs_of(events_of("docx", word_document(body, list_of(1, list_level(0, "decimal", label)) + use_of(1, 1)),
-                                   "all-but-pages", options));
+  auto check = [](const std::string& before, const std::string& hidden, int length, const std::string& level,
+                  const std::vector<std::string>& expected) {
+    std::string body = "<w:p>" + words(before + hidden + " there") + "</w:p>";
+    for (size_t i = 0; i < expected.size(); i++) body += list_item(1, 0, "item");
+    officev1::StreamOptions options;
+    officev1::TextSpan* span = options.add_redact_spans();
+    span->set_char_start(static_cast<int>(before.size()));
+    span->set_char_end(static_cast<int>(before.size()) + length);
+    const auto paragraphs = paragraphs_of(
+        events_of("docx", word_document(body, list_of(1, level) + use_of(1, 1)), "all-but-pages", options));
+    require(!run_text(paragraphs[0]).contains(hidden), "the text is hidden, got: " + run_text(paragraphs[0]));
+    for (size_t i = 0; i < expected.size(); i++) {
+      const std::string& label = paragraphs[i + 1].list_label();
+      require(label == expected[i], "the label beside the hidden " + hidden + ", got: " + label);
+    }
   };
-  auto paragraphs = read("%1.");
-  require(run_text(paragraphs[0]) == "Age █ years" && paragraphs[3].list_label() == "3.",
-          "the number is hidden and the list counts, got: " + run_text(paragraphs[0]) + ", " + paragraphs[3].list_label());
-  paragraphs = read("3-%1");
-  require(paragraphs[1].list_label() == "█-1", "the text of a label is hidden, got: " + paragraphs[1].list_label());
+  check("Age ", "3", 1, list_level(0, "decimal", "%1."), {"1.", "2.", "3."});
+  check("Age ", "3", 1, list_level(0, "decimal", "3-%1"), {"█-1", "█-2", "█-3"});
+  check("See ", "Annex 1", 7, list_level(0, "decimal", "Annex %1"), {"███████", "Annex 2"});
+  check("Word ", "SECRET", 6, list_level(0, "none", "SEC%1RET"), {"██████"});
+  check("Code ", "X", 1, list_level(0, "bullet", "X", "Arial"), {"█"});
+  check("Greek ", "α", 1, list_level(0, "bullet", "a", "Symbol"), {"█"});
+  check("Mark ", "✓", 1, list_level(0, "bullet", "\uF0FC", "Wingdings"), {"█"});
 }
 
 }  // namespace

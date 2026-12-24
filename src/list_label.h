@@ -6,6 +6,7 @@
 #include <map>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <com/sun/star/beans/PropertyValue.hpp>
 #include <com/sun/star/beans/XPropertySet.hpp>
@@ -16,13 +17,16 @@
 #include <rtl/ustring.hxx>
 
 #include "ai/pipestream/office/v1/office_service.pb.h"
+#include "redaction_text.h"
 
 namespace grlibre {
 
 class ListLabels {
  public:
-  // The document's character styles decide the font of some labels.
-  explicit ListLabels(css::uno::Reference<css::uno::XInterface> document) : document_(std::move(document)) {}
+  // The document's character styles decide the font of some labels. A hidden
+  // text is hidden in a label too, but not where it is only a number the list
+  // counts to.
+  ListLabels(css::uno::Reference<css::uno::XInterface> document, const std::vector<std::string>& hidden);
 
   // Fills the list fields of a paragraph from its properties; its outline level
   // is set already. Throws what the office core throws.
@@ -39,14 +43,19 @@ class ListLabels {
     // font then, whatever the styles say.
     std::string bullet;
     bool own_font = false;
+    // The bullet's code, for a bullet, and the texts around the numbers.
+    std::string stored;
+    rtl::OUString format;
   };
   const Level& level_of(const css::uno::Reference<css::beans::XPropertySet>& paragraph, const rtl::OUString& style,
                         sal_Int16 level);
-  // apart: the style starts a list of its own when it is new.
-  int32_t number_of(const rtl::OUString& list, const rtl::OUString& style, bool apart);
+  // restarts: the paragraph starts to count again. A bullet does too, since it
+  // has no count to go on with.
+  int32_t number_of(const rtl::OUString& list, const rtl::OUString& style, sal_Int16 level, bool restarts);
   bool in_symbol_font(const css::uno::Reference<css::beans::XPropertySet>& paragraph, const Level& level);
 
   css::uno::Reference<css::uno::XInterface> document_;
+  std::vector<CodePoints> hidden_;
   css::uno::Reference<css::container::XNameAccess> styles_;
   // By list style and level: the rules are a copy of the whole style each time
   // they are asked for.
@@ -56,7 +65,12 @@ class ListLabels {
   // so does one list with more than one style. The names differ each time the
   // document is loaded.
   std::map<std::pair<rtl::OUString, rtl::OUString>, int32_t> lists_;
-  std::map<rtl::OUString, int32_t> latest_;
+  struct Latest {
+    int32_t number = 0;
+    // An item of the outermost level was in it.
+    bool begun = false;
+  };
+  std::map<rtl::OUString, Latest> latest_;
   int32_t count_ = 0;
 };
 

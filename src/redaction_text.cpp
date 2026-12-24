@@ -104,4 +104,37 @@ rtl::OUString with_number_names(const rtl::OUString& text, const std::vector<rtl
   return format.makeStringAndClear();
 }
 
+Intervals numbers_of_label(const CodePoints& label, const rtl::OUString& format) {
+  std::vector<rtl::OUString> names;
+  const CodePoints authored = code_points(without_number_names(format, &names));
+  Intervals numbers;
+  size_t at = 0;
+  for (size_t from = 0;;) {
+    const size_t name = authored.find(static_cast<char32_t>(kNumberName), from);
+    const CodePoints text = authored.substr(from, name == CodePoints::npos ? name : name - from);
+    size_t found = label.find(text, at);
+    if (name == CodePoints::npos && label.size() >= at + text.size()) found = label.size() - text.size();
+    if (found == CodePoints::npos || label.compare(found, text.size(), text) != 0 || (from == 0 && found != 0)) return {};
+    if (from > 0) numbers.emplace_back(at, found);
+    if (name == CodePoints::npos) return numbers;
+    at = found + text.size();
+    from = name + 1;
+  }
+}
+
+Intervals covered_in_label(const CodePoints& shown, const CodePoints& stored, const rtl::OUString& format,
+                           const std::vector<CodePoints>& pieces) {
+  const Intervals numbers = numbers_of_label(stored, format);
+  Intervals found;
+  for (const CodePoints& piece : pieces) {
+    for (const auto& covered : covered_by_either(shown, stored, {piece})) {
+      const bool counted = std::ranges::any_of(numbers, [&](const auto& number) {
+        return number.first <= covered.first && covered.second <= number.second;
+      });
+      if (!counted) found.push_back(covered);
+    }
+  }
+  return merged(std::move(found));
+}
+
 }  // namespace grlibre

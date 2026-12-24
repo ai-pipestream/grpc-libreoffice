@@ -60,6 +60,11 @@ rtl::OUString bullet_in(const rtl::OUString& bullet, const rtl::OUString& font) 
 
 }  // namespace
 
+ListLabels::ListLabels(Reference<css::uno::XInterface> document, const std::vector<std::string>& hidden)
+    : document_(std::move(document)) {
+  for (const std::string& piece : hidden) hidden_.push_back(code_points(oustring(piece)));
+}
+
 const ListLabels::Level& ListLabels::level_of(const Reference<css::beans::XPropertySet>& paragraph,
                                               const rtl::OUString& style, sal_Int16 level) {
   if (const auto known = levels_.find({style, level}); known != levels_.end()) return known->second;
@@ -70,30 +75,43 @@ const ListLabels::Level& ListLabels::level_of(const Reference<css::beans::XPrope
   sal_Int16 type = NumberingType::NUMBER_NONE;
   rtl::OUString bullet;
   rtl::OUString font;
+  rtl::OUString prefix;
+  rtl::OUString suffix;
   for (const css::beans::PropertyValue& entry : read.rules) {
     if (entry.Name == "NumberingType") entry.Value >>= type;
     if (entry.Name == "BulletChar") entry.Value >>= bullet;
     if (entry.Name == "BulletFontName") entry.Value >>= font;
+    if (entry.Name == "ListFormat") entry.Value >>= read.format;
+    if (entry.Name == "Prefix") entry.Value >>= prefix;
+    if (entry.Name == "Suffix") entry.Value >>= suffix;
   }
   read.numbered = type != NumberingType::CHAR_SPECIAL && type != NumberingType::BITMAP
                   && type != NumberingType::NUMBER_NONE;
   read.none = type == NumberingType::NUMBER_NONE;
+  if (read.format.isEmpty()) read.format = prefix + "%1%" + suffix;
   if (type == NumberingType::CHAR_SPECIAL) {
     // A bullet's own font goes before every other.
     read.own_font = !font.isEmpty();
     read.bullet = utf8(bullet_in(bullet, font));
+    read.stored = utf8(bullet);
     if (is_symbol_font(utf8(font))) read.bullet = symbol_text(read.bullet);
   }
   return levels_.emplace(std::pair(style, level), std::move(read)).first->second;
 }
 
-int32_t ListLabels::number_of(const rtl::OUString& list, const rtl::OUString& style, bool apart) {
+int32_t ListLabels::number_of(const rtl::OUString& list, const rtl::OUString& style, sal_Int16 level,
+                              bool restarts) {
+  Latest& latest = latest_[list];
   const auto known = lists_.find({list, style});
-  if (known != lists_.end()) return latest_[list] = known->second;
-  const auto around = latest_.find(list);
-  const int32_t number = apart || around == latest_.end() ? ++count_ : around->second;
-  lists_.emplace(std::pair(list, style), number);
-  return latest_[list] = number;
+  // The outermost level can come after the deeper ones it is around.
+  const bool apart = level == 0 && latest.begun && restarts;
+  const int32_t number = known != lists_.end()           ? known->second
+                         : apart || latest.number == 0 ? ++count_
+                                                         : latest.number;
+  if (known == lists_.end()) lists_.emplace(std::pair(list, style), number);
+  latest.begun = level == 0 || (latest.begun && latest.number == number);
+  latest.number = number;
+  return number;
 }
 
 bool ListLabels::in_symbol_font(const Reference<css::beans::XPropertySet>& paragraph, const Level& level) {
@@ -115,14 +133,21 @@ void ListLabels::read(const Reference<css::beans::XPropertySet>& paragraph,
   paragraph->getPropertyValue("NumberingStyleName") >>= style;
   const Level& rules = level_of(paragraph, style, level);
   std::string label = rules.bullet;
+  std::string stored = rules.stored;
   if (label.empty()) {
     rtl::OUString text;
     paragraph->getPropertyValue("ListLabelString") >>= text;
-    label = utf8(text);
+    label = stored = utf8(text);
   }
   if (!rules.own_font) {
     std::string symbols = symbol_text(label);
     if (symbols != label && in_symbol_font(paragraph, rules)) label = std::move(symbols);
+  }
+  if (!hidden_.empty()) {
+    CodePoints shown = code_points(oustring(label));
+    const Intervals covered =
+        covered_in_label(shown, code_points(oustring(stored)), rules.numbered ? rules.format : rtl::OUString(), hidden_);
+    if (!covered.empty()) label = utf8(from_code_points(masked(std::move(shown), covered)));
   }
   out->set_list_label(label);
   out->set_list_numbered(rules.numbered);
@@ -135,7 +160,7 @@ void ListLabels::read(const Reference<css::beans::XPropertySet>& paragraph,
   // around it.
   sal_Bool restarts = false;
   paragraph->getPropertyValue("ParaIsNumberingRestart") >>= restarts;
-  out->set_list_number(number_of(list, style, level == 0 && (restarts || !rules.numbered)));
+  out->set_list_number(number_of(list, style, level, restarts || !rules.numbered));
 }
 
 }  // namespace grlibre
