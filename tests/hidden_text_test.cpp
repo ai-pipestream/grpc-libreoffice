@@ -841,8 +841,25 @@ void verify_marks_in_cells() {
   }
 }
 
-// Whether a box is checked is hidden with its mark, and the break between two
-// paragraphs of a frame is no mark.
+// Options that hide the body's characters from `start` to `end`.
+officev1::StreamOptions hiding(int start, int end) {
+  officev1::StreamOptions options;
+  options.add_redact_spans()->set_char_start(start);
+  options.mutable_redact_spans(0)->set_char_end(end);
+  return options;
+}
+
+// The address on the mark of a note in the body does not reach the PDF.
+void verify_link_of_a_note() {
+  const officev1::StreamOptions options = hiding(7, 10);
+  std::vector<std::string> chunks;
+  run_with_extras("pdf", "fodt", commented_document("Save 1 now <text:a xmlns:xlink=\"http://www.w3.org/1999/xlink\" xlink:href=\"https://example.com/now\">see"
+           "<text:note text:note-class=\"footnote\"><text:note-citation>1</text:note-citation><text:note-body><text:p>n</text:p></text:note-body></text:note>"
+           "</text:a>", ""), options, &chunks);
+  const std::string pdf = fold_pdf(chunks);
+  require(pdf.contains("https://example.com/") && !pdf.contains("https://example.com/now"), "the address of a note's link is hidden");
+}
+
 // Outside cells a clearing line break is a marker, whether or not markers are asked for.
 void verify_breaks_outside_cells() {
   const std::string broken = words("one") + R"(<w:r><w:br w:type="textWrapping" w:clear="all"/></w:r>)" + words("two");
@@ -864,13 +881,12 @@ void verify_breaks_outside_cells() {
   }
 }
 
+// Whether a box is checked is hidden with its mark, and the break between two
+// paragraphs of a frame is no mark.
 void verify_state_of_hidden_boxes() {
   const std::string box = R"(<w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val="1"/></w14:checkbox></w:sdtPr><w:sdtContent>)" +
                           words("☒") + "</w:sdtContent></w:sdt>";
-  officev1::StreamOptions options;
-  officev1::TextSpan* span = options.add_redact_spans();
-  span->set_char_start(0);
-  span->set_char_end(3);
+  const officev1::StreamOptions options = hiding(0, 3);
   const std::string line = "<w:p>" + box + words(" ill") + "</w:p>";
   const std::string table = "<w:tbl><w:tblGrid><w:gridCol w:w=\"3000\"/></w:tblGrid><w:tr><w:tc>" + line + "</w:tc></w:tr></w:tbl>";
   const auto check = [](const google::protobuf::RepeatedPtrField<officev1::TextRun>& runs) {
@@ -902,33 +918,43 @@ void verify_state_of_hidden_boxes() {
 
 // What a redaction hides in a cell is hidden in its paragraphs.
 void verify_redaction_in_cells() {
-  officev1::StreamOptions options;
-  officev1::TextSpan* span = options.add_redact_spans();
-  span->set_char_start(4);
-  span->set_char_end(9);
   const std::string secret = "<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Mi</w:t></w:r>" + words("ller left") + "</w:p>";
   for (const auto& event : events_of(
            "docx",
            word_document("<w:p>" + words("See Mille here") + "</w:p><w:tbl><w:tblGrid><w:gridCol w:w=\"3000\"/></w:tblGrid><w:tr><w:tc>" +
                          secret + "</w:tc></w:tr></w:tbl><w:p/>"),
-           "all-but-pages", options)) {
+           "all-but-pages", hiding(4, 9))) {
     if (!event.has_table()) continue;
     const std::string text = run_text(event.table().cells(0).paragraphs(0));
     require(text == "█████r left" && text == event.table().cells(0).text(), "the cell hides the name, got: " + text);
   }
   // The name of a section in a cell is not given out, so it refuses nothing.
-  span->set_char_start(5);
-  span->set_char_end(6);
   bool table = false;
   for (const auto& event : events_of("fodt", commented_document("Save 1 now</text:p><table:table xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\"><table:table-column/>"
            "<table:table-row><table:table-cell><text:section text:name=\"Section1\"><text:p>in 1</text:p></text:section>"
-           "</table:table-cell></table:table-row></table:table><text:p>end", ""), "all-but-pages", options)) {
+           "</table:table-cell></table:table-row></table:table><text:p>end", ""), "all-but-pages", hiding(5, 6))) {
     if (!event.has_table()) continue;
     table = true;
     require(run_text(event.table().cells(0).paragraphs(0)) == "in █" && event.table().cells(0).paragraphs(0).section().empty(),
             "the text of a section in a cell is hidden");
   }
   require(table, "the table with a section arrives");
+  // Nor does a link over a clearing line break or a note, or what a reference points at.
+  const std::string link = "<text:a xlink:href=\"https://example.com/now\" office:name=\"now\">";
+  int links = 0;
+  for (const auto& event : events_of("fodt", commented_document("Save 1 now <text:reference-mark text:name=\"now\"/></text:p><table:table xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\"><table:table-column/>"
+           "<table:table-row><table:table-cell><text:p xmlns:xlink=\"http://www.w3.org/1999/xlink\">" + link +
+           "top<text:line-break xmlns:loext=\"urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0\" loext:clear=\"all\"/>bot"
+           "<text:note text:note-class=\"footnote\"><text:note-citation>1</text:note-citation><text:note-body><text:p>n</text:p></text:note-body></text:note>end</text:a>"
+           " <text:reference-ref text:reference-format=\"page\" text:ref-name=\"now\">1</text:reference-ref></text:p>"
+           "</table:table-cell></table:table-row></table:table><text:p>end", ""), "all-but-pages", hiding(7, 10))) {
+    if (!event.has_table()) continue;
+    for (const auto& run : event.table().cells(0).paragraphs(0).runs()) {
+      links += run.hyperlink_url() == "https://example.com/███";
+      require(run.field_target().empty(), "a field in a cell names no target");
+    }
+  }
+  require(links == 5, "every part of the link is hidden, got: " + std::to_string(links));
 }
 
 }  // namespace
@@ -962,6 +988,7 @@ int main(int argc, char** argv) {
   check("cell-redaction", verify_redaction_in_cells);
   check("cell-marks", verify_marks_in_cells);
   check("breaks-outside-cells", verify_breaks_outside_cells);
+  check("note-link", verify_link_of_a_note);
   check("hidden-boxes", verify_state_of_hidden_boxes);
   require(found, "no check is named " + only);
   std::println("hidden_text_test OK");

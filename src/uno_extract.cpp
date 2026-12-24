@@ -5,6 +5,7 @@
 #include <dlfcn.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <charconv>
 #include <chrono>
@@ -1977,7 +1978,10 @@ void fill_runs(const Reference<css::container::XEnumerationAccess>& paragraph,
       props->getPropertyValue("TextPortionType") >>= portion_type;
       if (portion_type != "Text") {
         if (portion_type == "TextField") {
+          const int before = runs->size();
           fill_field_run(range, props, label, runs, offset, marks, warner);
+          // The name of what a field points at would refuse a redaction, too.
+          for (int i = before; in_cell && i < runs->size(); i++) runs->Mutable(i)->clear_field_target();
           continue;
         }
         if (nests_portions(portion_type)) {
@@ -5923,6 +5927,8 @@ void pin_file_name_fields(const Reference<css::frame::XModel>& model,
 // the walks, so a redaction that would have to reach into them is refused.
 constexpr int kMaxRedactionNesting = kMaxPortionNesting;
 
+constexpr std::array kLinkProperties{"HyperLinkURL", "HyperLinkName", "HyperLinkTarget"};
+
 // One walk over the loaded document's text. kReplace rewrites every
 // occurrence of a piece to glyphs; kVerify only looks, and its first find
 // is the refusal. A region a walk can neither rewrite nor see into
@@ -6194,6 +6200,10 @@ void collect_segments(const Reference<css::container::XEnumerationAccess>& porti
       // Expected probe result: a portion without a type is plain text.
       type = "Text";
     }
+    if (type == "Footnote" || type == "LineBreak") {
+      // A link can go over them, with the address of its text.
+      for (const char* name : kLinkProperties) redact_property(props, name, region + " (a hyperlink)", walk);
+    }
     if (type == "Text") {
       const rtl::OUString stored = range->getString();
       const CodePoints shown = code_points(oustring(in_its_font(utf8(stored), props)));
@@ -6418,9 +6428,7 @@ void redact_paragraph(const Reference<css::container::XEnumerationAccess>& parag
   if (walk.refused() || segments.empty()) return;
   for (const TextSegment& segment : segments) {
     walk.repeats.add_heading(Reference<css::beans::XPropertySet>(paragraph, UNO_QUERY), segment.text, segment.stored);
-    for (const char* name : {"HyperLinkURL", "HyperLinkName", "HyperLinkTarget"}) {
-      redact_property(segment.props, name, region + " (a hyperlink)", walk);
-    }
+    for (const char* name : kLinkProperties) redact_property(segment.props, name, region + " (a hyperlink)", walk);
   }
   if (walk.refused()) return;
   CodePoints joined;
