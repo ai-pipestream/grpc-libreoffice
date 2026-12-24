@@ -218,6 +218,15 @@ void verify_redaction_beside_a_list() {
         "all-but-pages", options));
     require(paragraphs[1].list_label() == "%██% 1.", "a number between percent signs, got: " + paragraphs[1].list_label());
   }
+  // The name of a deeper level is text, and ends before what follows it.
+  span->set_char_end(6);
+  const auto paragraphs = paragraphs_of(events_of(
+      "fodt",
+      symbol_text_document(
+          R"(<text:p>Save 1 now</text:p><text:list text:style-name="N"><text:list-item><text:p>item</text:p></text:list-item></text:list>)",
+          R"(<text:list-style style:name="N"><text:list-level-style-number text:level="1" style:num-prefix="%5%1% " style:num-format="1" style:num-suffix="."/></text:list-style>)"),
+      "all-but-pages", options));
+  require(paragraphs[1].list_label() == "%5%█% 1.", "a number after the name of a level, got: " + paragraphs[1].list_label());
 }
 
 }  // namespace
