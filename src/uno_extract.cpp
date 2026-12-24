@@ -195,6 +195,7 @@
 #include "shown_font.h"
 #include "symbol_font.h"
 #include "symbol_repeats.h"
+#include "table_grid.h"
 #include "text_portions.h"
 #include "uno_text.h"
 #include "ai/pipestream/office/v1/office_service.pb.h"
@@ -2064,161 +2065,25 @@ bool fill_paragraph(const css::uno::Any& element, int32_t index,
   return true;
 }
 
-// "B7" -> row 6, column 1. Split-cell names ("B7.1.2") have no base-grid
-// position of their own and report -1/-1; the name itself stays on the wire,
-// and the anchoring cell it starts from is recoverable from it.
-void parse_cell_name(const std::string& name, int32_t* row, int32_t* column) {
-  *row = -1;
-  *column = -1;
-  size_t pos = 0;
-  long col = 0;
-  while (pos < name.size() && std::isupper(static_cast<unsigned char>(name[pos]))) {
-    col = col * 26 + (name[pos] - 'A' + 1);
-    pos++;
-  }
-  if (pos == 0 || pos >= name.size()) return;
-  long row_number = 0;
-  size_t digit = pos;
-  for (; digit < name.size() &&
-         std::isdigit(static_cast<unsigned char>(name[digit]));
-       digit++) {
-    row_number = row_number * 10 + (name[digit] - '0');
-  }
-  if (digit == pos || row_number <= 0 || digit != name.size()) return;
-  *row = static_cast<int32_t>(row_number - 1);
-  *column = static_cast<int32_t>(col - 1);
-}
-
-// Derives each cell's column span from the gaps between the cell names of
-// its row: a horizontal merge is the only thing that makes a text table's
-// row jump from A1 straight to C1, and the width of the jump is the merged
-// cell's span. Cells with no base-grid position of their own keep span 1.
-void fill_column_spans(officev1::TableData* table) {
-  std::map<int32_t, std::vector<officev1::TableCellData*>> rows;
-  for (officev1::TableCellData& cell : *table->mutable_cells()) {
-    if (cell.row() < 0 || cell.column() < 0) continue;
-    rows[cell.row()].push_back(&cell);
-  }
-  for (auto& [row, cells] : rows) {
-    std::ranges::sort(cells, {}, [](const officev1::TableCellData* cell) {
-      return cell->column();
-    });
-    for (size_t i = 0; i < cells.size(); i++) {
-      int32_t next = i + 1 < cells.size() ? cells[i + 1]->column()
-                                          : table->columns();
-      int32_t span = next - cells[i]->column();
-      cells[i]->set_column_span(span > 1 ? span : 1);
+// Fills the paragraphs of a text table's cell.
+void fill_cell_paragraphs(const Reference<css::text::XText>& cell, const std::string& label, ListLabels* labels,
+                          officev1::TableCellData* out, Warner& warner) {
+  Reference<css::container::XEnumerationAccess> access(cell, UNO_QUERY);
+  if (!access.is()) return warner.lose(label + " paragraphs cannot be walked");
+  Reference<css::container::XEnumeration> elements = access->createEnumeration();
+  while (elements->hasMoreElements()) {
+    // What is no paragraph is a table in the cell.
+    officev1::Paragraph paragraph;
+    if (fill_paragraph(elements->nextElement(), out->paragraphs_size(), {}, nullptr, nullptr, nullptr, nullptr,
+                       &paragraph, labels, warner)) {
+      *out->add_paragraphs() = std::move(paragraph);
     }
   }
-}
-
-// Lays a text table's cells onto the column grid its rows share. A Writer
-// table names cells per row (a row of three cells is A, B, C whatever the
-// row above holds), so names alone cannot say that a three-cell header sits
-// over five columns; the rows' column separators can. Every row's
-// separators, in the table's relative width space, merge into one ordered
-// edge set; a cell's column and span are its left and right edges' places
-// in that set. False when the separators are unavailable, leaving the
-// name-derived positions in place.
-bool fill_grid_from_separators(const Reference<css::text::XTextTable>& table,
-                               officev1::TableData* out) {
-  Reference<css::container::XIndexAccess> rows(table->getRows(), UNO_QUERY);
-  Reference<css::beans::XPropertySet> table_props(table, UNO_QUERY);
-  if (!rows.is() || !table_props.is()) return false;
-  sal_Int16 relative_sum = 0;
-  try {
-    table_props->getPropertyValue("TableColumnRelativeSum") >>= relative_sum;
-  } catch (const css::uno::Exception&) {
-    return false;
-  }
-  if (relative_sum <= 0) return false;
-  std::vector<std::vector<sal_Int32>> row_edges(rows->getCount());
-  for (sal_Int32 r = 0; r < rows->getCount(); r++) {
-    css::uno::Sequence<css::text::TableColumnSeparator> separators;
-    try {
-      Reference<css::beans::XPropertySet> row_props(rows->getByIndex(r), UNO_QUERY);
-      if (!row_props.is()) return false;
-      row_props->getPropertyValue("TableColumnSeparators") >>= separators;
-    } catch (const css::uno::Exception&) {
-      return false;
-    }
-    std::vector<sal_Int32>& edges = row_edges[r];
-    edges.push_back(0);
-    for (const css::text::TableColumnSeparator& separator : separators) {
-      edges.push_back(separator.Position);
-    }
-    edges.push_back(relative_sum);
-    std::ranges::sort(edges);
-  }
-  // Edges of different rows within half a percent of each other are one
-  // edge: the importers round separator positions per row. Two edges of the
-  // same row are always two edges, however close: a narrow column (a Word
-  // gridAfter of a few twips) is still a column its cell occupies.
-  struct Edge {
-    sal_Int32 position;
-    size_t row;
-    size_t place;
-  };
-  std::vector<Edge> all_edges;
-  for (size_t r = 0; r < row_edges.size(); r++) {
-    for (size_t i = 0; i < row_edges[r].size(); i++) {
-      all_edges.push_back({row_edges[r][i], r, i});
-    }
-  }
-  std::ranges::sort(all_edges, {}, &Edge::position);
-  const sal_Int32 tolerance = std::max<sal_Int32>(1, relative_sum / 200);
-  std::vector<std::vector<int32_t>> edge_column(row_edges.size());
-  for (size_t r = 0; r < row_edges.size(); r++) {
-    edge_column[r].assign(row_edges[r].size(), 0);
-  }
-  int32_t grid_lines = 0;
-  sal_Int32 cluster_start = 0;
-  std::set<size_t> cluster_rows;
-  for (const Edge& edge : all_edges) {
-    if (grid_lines == 0 || edge.position - cluster_start > tolerance ||
-        cluster_rows.contains(edge.row)) {
-      grid_lines++;
-      cluster_start = edge.position;
-      cluster_rows.clear();
-    }
-    cluster_rows.insert(edge.row);
-    edge_column[edge.row][edge.place] = grid_lines - 1;
-  }
-  if (grid_lines < 2) return false;
-  std::map<int32_t, std::vector<officev1::TableCellData*>> by_row;
-  for (officev1::TableCellData& cell : *out->mutable_cells()) {
-    if (cell.row() < 0 || cell.column() < 0) continue;
-    by_row[cell.row()].push_back(&cell);
-  }
-  for (auto& [row, cells] : by_row) {
-    if (row < 0 || static_cast<size_t>(row) >= row_edges.size()) continue;
-    const std::vector<sal_Int32>& edges = row_edges[row];
-    // A cell's name letter is its box's place in the row, and the row's
-    // separators bound those boxes. The boxes a vertical merge covers are
-    // not named, so a row under a merged cell names fewer cells than it has
-    // boxes ("B2", "C2" beside a covered A2); indexing the edges by the name
-    // keeps those cells on their own columns. A row whose boxes and
-    // separators disagree (split cells) keeps its name-derived positions.
-    int32_t last_box = -1;
-    for (const officev1::TableCellData* cell : cells) {
-      last_box = std::max(last_box, cell->column());
-    }
-    if (edges.size() < static_cast<size_t>(last_box) + 2) continue;
-    for (officev1::TableCellData* cell : cells) {
-      const size_t box = static_cast<size_t>(cell->column());
-      const int32_t left = edge_column[row][box];
-      const int32_t right = edge_column[row][box + 1];
-      cell->set_column(left);
-      cell->set_column_span(std::max<int32_t>(1, right - left));
-    }
-  }
-  out->set_columns(grid_lines - 1);
-  return true;
 }
 
 bool emit_table(const Reference<css::text::XTextTable>& table, int32_t index,
                 const Reference<css::text::XTextViewCursor>& cursor,
-                CaretSpace* space, const PartSelection& parts,
+                CaretSpace* space, const PartSelection& parts, ListLabels* labels,
                 SelectionProbe* probe, const EmitFn& emit_fn, Warner& warner) {
   officev1::StreamPagesResponse event;
   officev1::TableData* out = event.mutable_table();
@@ -2262,6 +2127,7 @@ bool emit_table(const Reference<css::text::XTextTable>& table, int32_t index,
       cell_out->set_column(column);
       cell_out->set_name(cell_name);
       cell_out->set_text(shown_text(cell));
+      fill_cell_paragraphs(cell, label + " cell " + cell_name, labels, cell_out, warner);
       cell_out->set_row_span(1);
       cell_out->set_column_span(1);
       Reference<css::beans::XPropertySet> cell_props(cell, UNO_QUERY);
@@ -2978,8 +2844,8 @@ bool emit_draw_shapes(const Reference<css::text::XTextDocument>& text_doc,
 bool emit_text_frames(const Reference<css::text::XTextDocument>& text_doc,
                       const Reference<css::text::XTextViewCursor>& cursor,
                       CaretSpace* space, MarkerCollector* marks,
-                      const PartSelection* table_parts, SelectionProbe* probe,
-                      int32_t* table_index, const EmitFn& emit_fn,
+                      const PartSelection* table_parts, ListLabels* labels,
+                      SelectionProbe* probe, int32_t* table_index, const EmitFn& emit_fn,
                       Warner& warner) {
   Reference<css::text::XTextFramesSupplier> supplier(text_doc, UNO_QUERY);
   if (!supplier.is()) return true;
@@ -3075,8 +2941,8 @@ bool emit_text_frames(const Reference<css::text::XTextDocument>& text_doc,
       warner.warn(label + " table walk failed", error);
     }
     for (const Reference<css::text::XTextTable>& table : tables) {
-      if (!emit_table(table, *table_index, cursor, space, *table_parts, probe,
-                      emit_fn, warner)) {
+      if (!emit_table(table, *table_index, cursor, space, *table_parts,
+                      labels, probe, emit_fn, warner)) {
         return false;
       }
       (*table_index)++;
@@ -5049,6 +4915,7 @@ bool emit_text_content(const Reference<css::text::XTextDocument>& text_doc,
       parts.wants(officev1::DOCUMENT_PART_LINE_RECTS) ? probe : nullptr;
   // Body tables first, then the tables text frames hold, in one index space.
   int32_t table_index = 0;
+  ListLabels labels(text_doc, parts.hidden);
   if (want_paragraphs || want_tables || want_markers) {
     Reference<css::container::XEnumerationAccess> body(text_doc->getText(),
                                                        UNO_QUERY);
@@ -5059,7 +4926,6 @@ bool emit_text_content(const Reference<css::text::XTextDocument>& text_doc,
     Reference<css::container::XEnumeration> elements = body->createEnumeration();
     int32_t paragraph_index = 0;
     int64_t annotation_offset = 0;
-    ListLabels labels(text_doc, parts.hidden);
     // When only markers want the body walk, the caret and line-rectangle
     // measurements behind the unselected paragraph part stay skipped.
     Reference<css::text::XTextViewCursor> paragraph_cursor =
@@ -5070,7 +4936,7 @@ bool emit_text_content(const Reference<css::text::XTextDocument>& text_doc,
       if (table.is()) {
         if (want_tables) {
           if (!emit_table(table, table_index, cursor, &caret_space, parts,
-                          probe, emit_fn, warner)) {
+                          &labels, probe, emit_fn, warner)) {
             return false;
           }
         }
@@ -5118,7 +4984,7 @@ bool emit_text_content(const Reference<css::text::XTextDocument>& text_doc,
   }
   if (parts.wants(officev1::DOCUMENT_PART_TEXT_FRAMES)) {
     if (!emit_text_frames(text_doc, cursor, &caret_space, marks,
-                          want_tables ? &parts : nullptr, probe, &table_index,
+                          want_tables ? &parts : nullptr, &labels, probe, &table_index,
                           emit_fn, warner)) {
       return false;
     }

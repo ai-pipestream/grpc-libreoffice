@@ -744,6 +744,71 @@ void verify_slide_comments_leave_no_marker() {
   require(commented.images == plain.images, "a comment does not change the image of its slide");
 }
 
+// A cell of a text table has its paragraphs with their runs, and the document
+// has their looks and links in the cell.
+void verify_runs_in_cells() {
+  const std::string row = "<w:tr>", cell = "<w:tc>", end = "</w:tc>";
+  const std::string item = R"(<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>)";
+  const auto table_of = [](const std::vector<officev1::StreamPagesResponse>& events) {
+    for (const auto& event : events) {
+      if (event.has_table()) return event.table();
+    }
+    require(false, "the table arrives");
+    return officev1::TableData();
+  };
+  const std::string document = word_document(
+      R"(<w:tbl><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>)" + row + cell +
+          R"(<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Head</w:t></w:r></w:p>)" + end + cell +
+          R"x(<w:p><w:r><w:t xml:space="preserve">see </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> HYPERLINK "https://example.com/a" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>this</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>)x" +
+          end + "</w:tr>" + row + cell + item + words("one") + "</w:p>" + item + words("two") + "</w:p>" + end + cell + "<w:p/>" +
+          end + "</w:tr></w:tbl><w:p>" + words("after") + "</w:p>" + item + words("three") + "</w:p>",
+      R"(<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>)");
+  const auto events = events_of("docx", document, "all-but-pages");
+  const officev1::TableData table = table_of(events);
+  require(table.cells_size() == 4, "the table has its cells");
+  for (const officev1::TableCellData& one : table.cells()) {
+    std::string text;
+    for (const officev1::Paragraph& paragraph : one.paragraphs()) text += (paragraph.index() > 0 ? "\n" : "") + run_text(paragraph);
+    require(text == one.text(), "the paragraphs of " + one.name() + " are its text, got: " + text);
+  }
+  require(table.cells(0).paragraphs(0).runs(0).weight() > 100, "the head is bold");
+  const auto& link = table.cells(1).paragraphs(0);
+  require(link.runs_size() == 2 && link.runs(1).hyperlink_url() == "https://example.com/a", "the link has its address");
+  const auto& items = table.cells(2).paragraphs();
+  require(items.size() == 2 && items[0].list_label() == "1." && items[1].list_label() == "2." && items[1].list_number() == 1,
+          "the items of a list in a cell have their labels");
+  require(paragraphs_of(events)[1].list_label() == "3." && paragraphs_of(events)[1].list_number() == 1,
+          "the list goes on after the table");
+  grlibre::DoclingMapper mapper;
+  for (const auto& event : events) mapper.consume(event);
+  const auto& cells = mapper.document().tables(0).data().table_cells();
+  require(cells[0].spans_size() == 1 && cells[0].spans(0).formatting().bold(), "the document has the head in bold");
+  bool linked = false;
+  for (const auto& span : cells[1].spans()) {
+    if (span.hyperlink().empty()) continue;
+    linked = span.range().start() == 4 && span.range().end() == 8 && span.hyperlink() == "https://example.com/a";
+  }
+  require(linked, "the document has the link on its word");
+}
+
+// What a redaction hides in a cell is hidden in its paragraphs.
+void verify_redaction_in_cells() {
+  officev1::StreamOptions options;
+  officev1::TextSpan* span = options.add_redact_spans();
+  span->set_char_start(4);
+  span->set_char_end(9);
+  const std::string secret = "<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Mi</w:t></w:r>" + words("ller left") + "</w:p>";
+  for (const auto& event : events_of(
+           "docx",
+           word_document("<w:p>" + words("See Mille here") + "</w:p><w:tbl><w:tblGrid><w:gridCol w:w=\"3000\"/></w:tblGrid><w:tr><w:tc>" +
+                         secret + "</w:tc></w:tr></w:tbl><w:p/>"),
+           "all-but-pages", options)) {
+    if (!event.has_table()) continue;
+    const std::string text = run_text(event.table().cells(0).paragraphs(0));
+    require(text == "█████r left" && text == event.table().cells(0).text(), "the cell hides the name, got: " + text);
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -771,6 +836,8 @@ int main(int argc, char** argv) {
   check("bookmarks", verify_redaction_with_overlapping_bookmarks);
   check("form", verify_form_field_in_a_content_control);
   check("comments", verify_slide_comments_leave_no_marker);
+  check("cells", verify_runs_in_cells);
+  check("cell-redaction", verify_redaction_in_cells);
   require(found, "no check is named " + only);
   std::println("hidden_text_test OK");
   return 0;

@@ -156,6 +156,7 @@ add_library(grlibre_core
   src/worker_runner.cpp
   src/render_service.cpp
   src/document_passwords.cpp
+  src/cell_runs.cpp
   src/docling_map.cpp)
 target_include_directories(grlibre_core PUBLIC src)
 # The one version source: GetServiceInfo reports the project version.
@@ -177,6 +178,7 @@ add_executable(grlibre-worker
   src/picture_prewarm.cpp
   src/uno_extract.cpp
   src/list_label.cpp
+  src/table_grid.cpp
   src/symbol_font.cpp
   src/redaction_text.cpp
   src/shown_font.cpp
@@ -198,7 +200,7 @@ target_include_directories(grlibre-worker PRIVATE
   ${GRLIBRE_ZLIB_INCLUDE_DIRS})
 # The UNO binary interface contract for gcc-family toolchains on Linux.
 set_source_files_properties(src/uno_extract.cpp src/text_portions.cpp
-  src/redaction_text.cpp src/shown_font.cpp src/symbol_repeats.cpp src/writer_characters.cpp src/list_label.cpp PROPERTIES
+  src/redaction_text.cpp src/shown_font.cpp src/symbol_repeats.cpp src/writer_characters.cpp src/list_label.cpp src/table_grid.cpp PROPERTIES
   COMPILE_DEFINITIONS "LINUX;UNX;CPPU_ENV=gcc3")
 target_link_directories(grlibre-worker PRIVATE "${GRLIBRE_LO_SDK_DIR}/lib")
 target_link_libraries(grlibre-worker PRIVATE office_proto zlibstatic webp

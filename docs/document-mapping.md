@@ -174,10 +174,9 @@ components, and the fold puts them in `CellValue.datetime`, a
 
 Extraction side:
 
-- **Rich text inside text-table cells.** A cell's text is one flat string, so
-  bold, links, and footnotes inside a table cell are invisible. The schema's
-  `TableCell.spans` is wired and waiting; the walk has to emit per-cell runs
-  first.
+- **Paragraphs inside text-table cells.** The wire has a cell's paragraphs
+  with their styles and list labels, and `TableCell.spans` has their formatting
+  and links; the document has no place for the paragraphs themselves.
 - **Master-page content on slides.** Only the master's name is read, so slide
   furniture (logos, footers, slide numbers, date placeholders) never
   appears. It belongs in `Document.furniture` on the furniture layer.
