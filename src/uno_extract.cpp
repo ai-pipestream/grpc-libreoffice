@@ -28,6 +28,7 @@
 #include <com/sun/star/beans/Property.hpp>
 #include <com/sun/star/beans/PropertyValue.hpp>
 #include <com/sun/star/beans/UnknownPropertyException.hpp>
+#include <com/sun/star/beans/XMultiPropertySet.hpp>
 #include <com/sun/star/beans/XPropertySet.hpp>
 #include <com/sun/star/beans/XPropertySetInfo.hpp>
 #include <com/sun/star/chart/XComplexDescriptionAccess.hpp>
@@ -1787,59 +1788,78 @@ void measure_line_boundaries(
 // them unwinds to the caller's warning; the optional ones probe.
 void fill_run_char_props(const Reference<css::beans::XPropertySet>& props,
                          officev1::TextRun* run) {
+  // All at once where the model has them all; one by one otherwise.
+  static const rtl::OUString known_names[] = {
+      "CharBackColor", "CharCaseMap", "CharColor", "CharEscapement", "CharFontName", "CharFontPitch", "CharHeight",
+      "CharLocale", "CharOverline", "CharPosture", "CharStrikeout", "CharStyleName", "CharUnderline", "CharWeight",
+      "HyperLinkURL"};
+  static const css::uno::Sequence<rtl::OUString> names(known_names, std::size(known_names));
+  css::uno::Sequence<css::uno::Any> values;
+  if (const Reference<css::beans::XMultiPropertySet> all(props, UNO_QUERY); all.is()) {
+    try {
+      values = all->getPropertyValues(names);
+    } catch (const css::uno::Exception&) {
+      values = {};
+    }
+  }
+  const auto value = [&](const char* name) {
+    if (values.getLength() != names.getLength()) return props->getPropertyValue(rtl::OUString::createFromAscii(name));
+    const auto at = std::ranges::find_if(names, [&](const rtl::OUString& known) { return known.equalsAscii(name); });
+    return values[static_cast<sal_Int32>(at - names.begin())];
+  };
   rtl::OUString font;
-  props->getPropertyValue("CharFontName") >>= font;
+  value("CharFontName") >>= font;
   run->set_font(utf8(font));
   float size_pt = 0;
-  props->getPropertyValue("CharHeight") >>= size_pt;
+  value("CharHeight") >>= size_pt;
   run->set_size_pt(size_pt);
   float weight = 0;
-  props->getPropertyValue("CharWeight") >>= weight;
+  value("CharWeight") >>= weight;
   run->set_weight(weight);
   css::awt::FontSlant slant = css::awt::FontSlant_NONE;
-  props->getPropertyValue("CharPosture") >>= slant;
+  value("CharPosture") >>= slant;
   run->set_italic(slant == css::awt::FontSlant_ITALIC ||
                   slant == css::awt::FontSlant_OBLIQUE);
   sal_Int16 underline = 0;
-  props->getPropertyValue("CharUnderline") >>= underline;
+  value("CharUnderline") >>= underline;
   run->set_underline(underline != 0);
   sal_Int16 strikeout = 0;
-  props->getPropertyValue("CharStrikeout") >>= strikeout;
+  value("CharStrikeout") >>= strikeout;
   run->set_strikethrough(strikeout != 0);
   sal_Int32 color = 0;
-  props->getPropertyValue("CharColor") >>= color;
+  value("CharColor") >>= color;
   run->set_color_rgb(color >= 0 ? static_cast<uint32_t>(color) : 0);
   try {
     sal_Int16 escapement = 0;
-    props->getPropertyValue("CharEscapement") >>= escapement;
+    value("CharEscapement") >>= escapement;
     run->set_escapement(escapement);
   } catch (const css::beans::UnknownPropertyException&) {
     // Expected probe result: not every text model models escapement.
   }
   try {
     sal_Int16 pitch = css::awt::FontPitch::DONTKNOW;
-    props->getPropertyValue("CharFontPitch") >>= pitch;
+    value("CharFontPitch") >>= pitch;
     run->set_monospace(pitch == css::awt::FontPitch::FIXED);
   } catch (const css::beans::UnknownPropertyException&) {
     // Expected probe result: font pitch is an optional character property.
   }
   try {
     sal_Int16 case_map = css::style::CaseMap::NONE;
-    props->getPropertyValue("CharCaseMap") >>= case_map;
+    value("CharCaseMap") >>= case_map;
     run->set_small_caps(case_map == css::style::CaseMap::SMALLCAPS);
   } catch (const css::beans::UnknownPropertyException&) {
     // Expected probe result: case mapping is an optional character property.
   }
   try {
     sal_Int16 overline = 0;
-    props->getPropertyValue("CharOverline") >>= overline;
+    value("CharOverline") >>= overline;
     run->set_overline(overline != 0);
   } catch (const css::beans::UnknownPropertyException&) {
     // Expected probe result: overlining is an optional character property.
   }
   try {
     rtl::OUString style;
-    props->getPropertyValue("CharStyleName") >>= style;
+    value("CharStyleName") >>= style;
     run->set_char_style(utf8(style));
   } catch (const css::beans::UnknownPropertyException&) {
     // Expected probe result: only text models with a style catalogue name
@@ -1850,14 +1870,14 @@ void fill_run_char_props(const Reference<css::beans::XPropertySet>& props,
   run->set_highlight_rgb(-1);
   try {
     sal_Int32 highlight = -1;
-    props->getPropertyValue("CharBackColor") >>= highlight;
+    value("CharBackColor") >>= highlight;
     run->set_highlight_rgb(highlight);
   } catch (const css::beans::UnknownPropertyException&) {
     // Expected probe result: character backgrounds are optional.
   }
   try {
     css::lang::Locale locale;
-    props->getPropertyValue("CharLocale") >>= locale;
+    value("CharLocale") >>= locale;
     std::string tag = utf8(locale.Language);
     if (!tag.empty() && !locale.Country.isEmpty()) {
       tag += "-" + utf8(locale.Country);
@@ -1868,7 +1888,7 @@ void fill_run_char_props(const Reference<css::beans::XPropertySet>& props,
   }
   try {
     rtl::OUString url;
-    props->getPropertyValue("HyperLinkURL") >>= url;
+    value("HyperLinkURL") >>= url;
     if (!url.isEmpty()) {
       // A relative link resolved against the work folder reads relative
       // again.
