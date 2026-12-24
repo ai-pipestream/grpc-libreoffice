@@ -5,6 +5,7 @@
 #include <dlfcn.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <charconv>
 #include <chrono>
@@ -28,6 +29,7 @@
 #include <com/sun/star/beans/Property.hpp>
 #include <com/sun/star/beans/PropertyValue.hpp>
 #include <com/sun/star/beans/UnknownPropertyException.hpp>
+#include <com/sun/star/beans/XMultiPropertySet.hpp>
 #include <com/sun/star/beans/XPropertySet.hpp>
 #include <com/sun/star/beans/XPropertySetInfo.hpp>
 #include <com/sun/star/chart/XComplexDescriptionAccess.hpp>
@@ -195,6 +197,7 @@
 #include "shown_font.h"
 #include "symbol_font.h"
 #include "symbol_repeats.h"
+#include "table_grid.h"
 #include "text_portions.h"
 #include "uno_text.h"
 #include "ai/pipestream/office/v1/office_service.pb.h"
@@ -930,7 +933,7 @@ void fill_runs(const Reference<css::container::XEnumerationAccess>& paragraph,
                const std::string& label,
                google::protobuf::RepeatedPtrField<officev1::TextRun>* runs,
                int64_t* offset, MarkerCollector* marks, Warner& warner,
-               int depth = 0);
+               bool in_cell = false, int depth = 0);
 
 // Maps the office core's redline type name to the wire enum; unmatched
 // types stay UNSPECIFIED with the verbatim name on the wire.
@@ -1786,59 +1789,82 @@ void measure_line_boundaries(
 // them unwinds to the caller's warning; the optional ones probe.
 void fill_run_char_props(const Reference<css::beans::XPropertySet>& props,
                          officev1::TextRun* run) {
+  // All at once where the model has them all; one by one otherwise.
+  static const rtl::OUString known_names[] = {
+      "CharBackColor", "CharCaseMap", "CharColor", "CharEscapement", "CharFontName", "CharFontPitch", "CharHeight",
+      "CharLocale", "CharOverline", "CharPosture", "CharStrikeout", "CharStyleName", "CharUnderline", "CharWeight",
+      "HyperLinkURL"};
+  static const css::uno::Sequence<rtl::OUString> names(known_names, std::size(known_names));
+  css::uno::Sequence<css::uno::Any> values;
+  if (const Reference<css::beans::XMultiPropertySet> all(props, UNO_QUERY); all.is()) {
+    try {
+      values = all->getPropertyValues(names);
+    } catch (const css::uno::Exception&) {
+      values = {};
+    }
+  }
+  const auto value = [&](const char* name) {
+    if (values.getLength() == names.getLength()) {
+      const auto at = std::ranges::find_if(names, [&](const rtl::OUString& known) { return known.equalsAscii(name); });
+      const css::uno::Any& read = values[static_cast<sal_Int32>(at - names.begin())];
+      if (read.hasValue()) return read;
+    }
+    // One that the model does not know throws here, and has no value there.
+    return props->getPropertyValue(rtl::OUString::createFromAscii(name));
+  };
   rtl::OUString font;
-  props->getPropertyValue("CharFontName") >>= font;
+  value("CharFontName") >>= font;
   run->set_font(utf8(font));
   float size_pt = 0;
-  props->getPropertyValue("CharHeight") >>= size_pt;
+  value("CharHeight") >>= size_pt;
   run->set_size_pt(size_pt);
   float weight = 0;
-  props->getPropertyValue("CharWeight") >>= weight;
+  value("CharWeight") >>= weight;
   run->set_weight(weight);
   css::awt::FontSlant slant = css::awt::FontSlant_NONE;
-  props->getPropertyValue("CharPosture") >>= slant;
+  value("CharPosture") >>= slant;
   run->set_italic(slant == css::awt::FontSlant_ITALIC ||
                   slant == css::awt::FontSlant_OBLIQUE);
   sal_Int16 underline = 0;
-  props->getPropertyValue("CharUnderline") >>= underline;
+  value("CharUnderline") >>= underline;
   run->set_underline(underline != 0);
   sal_Int16 strikeout = 0;
-  props->getPropertyValue("CharStrikeout") >>= strikeout;
+  value("CharStrikeout") >>= strikeout;
   run->set_strikethrough(strikeout != 0);
   sal_Int32 color = 0;
-  props->getPropertyValue("CharColor") >>= color;
+  value("CharColor") >>= color;
   run->set_color_rgb(color >= 0 ? static_cast<uint32_t>(color) : 0);
   try {
     sal_Int16 escapement = 0;
-    props->getPropertyValue("CharEscapement") >>= escapement;
+    value("CharEscapement") >>= escapement;
     run->set_escapement(escapement);
   } catch (const css::beans::UnknownPropertyException&) {
     // Expected probe result: not every text model models escapement.
   }
   try {
     sal_Int16 pitch = css::awt::FontPitch::DONTKNOW;
-    props->getPropertyValue("CharFontPitch") >>= pitch;
+    value("CharFontPitch") >>= pitch;
     run->set_monospace(pitch == css::awt::FontPitch::FIXED);
   } catch (const css::beans::UnknownPropertyException&) {
     // Expected probe result: font pitch is an optional character property.
   }
   try {
     sal_Int16 case_map = css::style::CaseMap::NONE;
-    props->getPropertyValue("CharCaseMap") >>= case_map;
+    value("CharCaseMap") >>= case_map;
     run->set_small_caps(case_map == css::style::CaseMap::SMALLCAPS);
   } catch (const css::beans::UnknownPropertyException&) {
     // Expected probe result: case mapping is an optional character property.
   }
   try {
     sal_Int16 overline = 0;
-    props->getPropertyValue("CharOverline") >>= overline;
+    value("CharOverline") >>= overline;
     run->set_overline(overline != 0);
   } catch (const css::beans::UnknownPropertyException&) {
     // Expected probe result: overlining is an optional character property.
   }
   try {
     rtl::OUString style;
-    props->getPropertyValue("CharStyleName") >>= style;
+    value("CharStyleName") >>= style;
     run->set_char_style(utf8(style));
   } catch (const css::beans::UnknownPropertyException&) {
     // Expected probe result: only text models with a style catalogue name
@@ -1849,14 +1875,14 @@ void fill_run_char_props(const Reference<css::beans::XPropertySet>& props,
   run->set_highlight_rgb(-1);
   try {
     sal_Int32 highlight = -1;
-    props->getPropertyValue("CharBackColor") >>= highlight;
+    value("CharBackColor") >>= highlight;
     run->set_highlight_rgb(highlight);
   } catch (const css::beans::UnknownPropertyException&) {
     // Expected probe result: character backgrounds are optional.
   }
   try {
     css::lang::Locale locale;
-    props->getPropertyValue("CharLocale") >>= locale;
+    value("CharLocale") >>= locale;
     std::string tag = utf8(locale.Language);
     if (!tag.empty() && !locale.Country.isEmpty()) {
       tag += "-" + utf8(locale.Country);
@@ -1867,7 +1893,7 @@ void fill_run_char_props(const Reference<css::beans::XPropertySet>& props,
   }
   try {
     rtl::OUString url;
-    props->getPropertyValue("HyperLinkURL") >>= url;
+    value("HyperLinkURL") >>= url;
     if (!url.isEmpty()) {
       // A relative link resolved against the work folder reads relative
       // again.
@@ -1926,19 +1952,19 @@ void fill_field_run(const Reference<css::text::XTextRange>& range,
   if (marks != nullptr) marks->on_run_text(run->text());
 }
 
-// Appends one run per uniformly formatted text portion. When offset is null
-// the runs are outside the body flow and carry char_offset -1; otherwise
-// *offset is the running position in the annotation text space and advances
-// by each run's length. Field portions contribute their rendered result as
-// a tagged run, so the annotation space and the extracted text both hold
-// what the page shows. marks, when non-null, observes the remaining non-Text
-// portions (comment, bookmark, tracked-change, and form-field boundaries)
-// and the walked run text.
+// Appends one run per uniformly formatted text portion. When offset is null the
+// runs are outside the body flow and carry char_offset -1; otherwise *offset is
+// the position in the annotation text space and advances by each run's length.
+// A field gives its result as a tagged run. marks, when non-null, observes the
+// other portions and the walked run text. In a cell the mark of a note and a
+// clearing line break are runs: a cell has no other place for them.
 void fill_runs(const Reference<css::container::XEnumerationAccess>& paragraph,
                const std::string& label,
                google::protobuf::RepeatedPtrField<officev1::TextRun>* runs,
-               int64_t* offset, MarkerCollector* marks, Warner& warner, int depth) {
+               int64_t* offset, MarkerCollector* marks, Warner& warner, bool in_cell,
+               int depth) {
   Reference<css::container::XEnumeration> portions = paragraph->createEnumeration();
+  const int first = runs->size();
   int portion_index = 0;
   bool beside_nested = depth > 0;
   while (portions->hasMoreElements()) {
@@ -1952,14 +1978,26 @@ void fill_runs(const Reference<css::container::XEnumerationAccess>& paragraph,
       props->getPropertyValue("TextPortionType") >>= portion_type;
       if (portion_type != "Text") {
         if (portion_type == "TextField") {
+          const int before = runs->size();
           fill_field_run(range, props, label, runs, offset, marks, warner);
+          // The name of what a field points at would refuse a redaction, too.
+          for (int i = before; in_cell && i < runs->size(); i++) runs->Mutable(i)->clear_field_target();
           continue;
         }
         if (nests_portions(portion_type)) {
           const auto inner = nested_portions(portion_type, props);
           beside_nested = true;
           if (inner.is() && depth < kMaxPortionNesting) {
-            fill_runs(inner, label, runs, offset, marks, warner, depth + 1);
+            const int before = runs->size();
+            fill_runs(inner, label, runs, offset, marks, warner, in_cell, depth + 1);
+            const std::optional<bool> checked = checkbox_state(portion_type, props);
+            // A mark that a redaction hides says nothing, nor does its label.
+            const bool hidden = std::any_of(runs->begin() + before, runs->end(), [](const officev1::TextRun& run) {
+              return run.text().contains("█");
+            });
+            for (int i = before; checked && !hidden && i < runs->size(); i++) {
+              runs->Mutable(i)->set_checked(*checked);
+            }
           } else {
             warner.lose(label + " has a content control whose text cannot be walked");
           }
@@ -1967,6 +2005,13 @@ void fill_runs(const Reference<css::container::XEnumerationAccess>& paragraph,
         }
         if (marks != nullptr) {
           marks->on_portion(portion_type, range, props, offset);
+        } else if (in_cell && (portion_type == "Footnote" || portion_type == "LineBreak")) {
+          officev1::TextRun* run = runs->Add();
+          run->set_text(mark_text(portion_type, range, props));
+          run->set_char_length(codepoints(run->text()));
+          run->set_char_offset(-1);
+          if (portion_type == "Footnote") run->set_field_code("Footnote");
+          fill_run_char_props(props, run);
         }
         continue;
       }
@@ -1996,6 +2041,21 @@ void fill_runs(const Reference<css::container::XEnumerationAccess>& paragraph,
                   error);
     }
   }
+  if (depth > 0) return;
+  // A single character can be the mark of a checkbox around the paragraph. An
+  // empty run follows it when the paragraph's end has a format of its own.
+  officev1::TextRun* only = nullptr;
+  for (int i = first; i < runs->size(); i++) {
+    if (runs->Get(i).text().empty()) continue;
+    if (only != nullptr) return;
+    only = runs->Mutable(i);
+  }
+  if (only == nullptr || only->has_checked() || only->char_length() != 1 || only->text() == "█") return;
+  try {
+    if (const std::optional<bool> checked = checkbox_state(paragraph)) only->set_checked(*checked);
+  } catch (const css::uno::Exception& error) {
+    warner.warn(label + " checkbox query failed", error);
+  }
 }
 
 // Fills one Paragraph event from a body or header/footer text element.
@@ -2007,11 +2067,12 @@ bool fill_paragraph(const css::uno::Any& element, int32_t index,
                     const Reference<css::text::XTextViewCursor>& cursor,
                     CaretSpace* space, int64_t* offset, SelectionProbe* probe,
                     MarkerCollector* marks, officev1::Paragraph* out,
-                    ListLabels* labels, Warner& warner) {
+                    ListLabels* labels, Warner& warner, bool in_cell = false,
+                    const std::string& where = "") {
   Reference<css::container::XEnumerationAccess> paragraph(element, UNO_QUERY);
   Reference<css::text::XTextRange> range(element, UNO_QUERY);
   if (!paragraph.is() || !range.is()) return false;
-  std::string label = "paragraph " + std::to_string(index);
+  std::string label = where + "paragraph " + std::to_string(index);
   out->set_index(index);
   out->set_page_index(-1);
   out->set_list_level(-1);
@@ -2033,7 +2094,8 @@ bool fill_paragraph(const css::uno::Any& element, int32_t index,
     try {
       Reference<css::container::XNamed> section;
       props->getPropertyValue("TextSection") >>= section;
-      if (section.is()) out->set_section(utf8(section->getName()));
+      // The name of a section in a cell would refuse a redaction of its text.
+      if (section.is() && !in_cell) out->set_section(utf8(section->getName()));
       sal_Int16 page_number_offset = 0;
       if (props->getPropertyValue("PageNumberOffset") >>= page_number_offset) {
         out->set_page_number_offset(page_number_offset);
@@ -2056,7 +2118,7 @@ bool fill_paragraph(const css::uno::Any& element, int32_t index,
     measure_line_boundaries(cursor, range->getStart(), range->getEnd(), space,
                             label, out->mutable_line_rects(), warner);
   }
-  fill_runs(paragraph, label, out->mutable_runs(), offset, marks, warner);
+  fill_runs(paragraph, label, out->mutable_runs(), offset, marks, warner, in_cell);
   if (offset != nullptr) {
     *offset += 1;  // The newline after each body paragraph.
     if (marks != nullptr) marks->on_paragraph_break();
@@ -2064,161 +2126,25 @@ bool fill_paragraph(const css::uno::Any& element, int32_t index,
   return true;
 }
 
-// "B7" -> row 6, column 1. Split-cell names ("B7.1.2") have no base-grid
-// position of their own and report -1/-1; the name itself stays on the wire,
-// and the anchoring cell it starts from is recoverable from it.
-void parse_cell_name(const std::string& name, int32_t* row, int32_t* column) {
-  *row = -1;
-  *column = -1;
-  size_t pos = 0;
-  long col = 0;
-  while (pos < name.size() && std::isupper(static_cast<unsigned char>(name[pos]))) {
-    col = col * 26 + (name[pos] - 'A' + 1);
-    pos++;
-  }
-  if (pos == 0 || pos >= name.size()) return;
-  long row_number = 0;
-  size_t digit = pos;
-  for (; digit < name.size() &&
-         std::isdigit(static_cast<unsigned char>(name[digit]));
-       digit++) {
-    row_number = row_number * 10 + (name[digit] - '0');
-  }
-  if (digit == pos || row_number <= 0 || digit != name.size()) return;
-  *row = static_cast<int32_t>(row_number - 1);
-  *column = static_cast<int32_t>(col - 1);
-}
-
-// Derives each cell's column span from the gaps between the cell names of
-// its row: a horizontal merge is the only thing that makes a text table's
-// row jump from A1 straight to C1, and the width of the jump is the merged
-// cell's span. Cells with no base-grid position of their own keep span 1.
-void fill_column_spans(officev1::TableData* table) {
-  std::map<int32_t, std::vector<officev1::TableCellData*>> rows;
-  for (officev1::TableCellData& cell : *table->mutable_cells()) {
-    if (cell.row() < 0 || cell.column() < 0) continue;
-    rows[cell.row()].push_back(&cell);
-  }
-  for (auto& [row, cells] : rows) {
-    std::ranges::sort(cells, {}, [](const officev1::TableCellData* cell) {
-      return cell->column();
-    });
-    for (size_t i = 0; i < cells.size(); i++) {
-      int32_t next = i + 1 < cells.size() ? cells[i + 1]->column()
-                                          : table->columns();
-      int32_t span = next - cells[i]->column();
-      cells[i]->set_column_span(span > 1 ? span : 1);
+// Fills the paragraphs of a text table's cell.
+void fill_cell_paragraphs(const Reference<css::text::XText>& cell, const std::string& label, ListLabels* labels,
+                          officev1::TableCellData* out, Warner& warner) {
+  Reference<css::container::XEnumerationAccess> access(cell, UNO_QUERY);
+  if (!access.is()) return warner.lose(label + " paragraphs cannot be walked");
+  Reference<css::container::XEnumeration> elements = access->createEnumeration();
+  while (elements->hasMoreElements()) {
+    // What is no paragraph is a table in the cell.
+    officev1::Paragraph paragraph;
+    if (fill_paragraph(elements->nextElement(), out->paragraphs_size(), {}, nullptr, nullptr, nullptr, nullptr,
+                       &paragraph, labels, warner, true, label + " ")) {
+      *out->add_paragraphs() = std::move(paragraph);
     }
   }
-}
-
-// Lays a text table's cells onto the column grid its rows share. A Writer
-// table names cells per row (a row of three cells is A, B, C whatever the
-// row above holds), so names alone cannot say that a three-cell header sits
-// over five columns; the rows' column separators can. Every row's
-// separators, in the table's relative width space, merge into one ordered
-// edge set; a cell's column and span are its left and right edges' places
-// in that set. False when the separators are unavailable, leaving the
-// name-derived positions in place.
-bool fill_grid_from_separators(const Reference<css::text::XTextTable>& table,
-                               officev1::TableData* out) {
-  Reference<css::container::XIndexAccess> rows(table->getRows(), UNO_QUERY);
-  Reference<css::beans::XPropertySet> table_props(table, UNO_QUERY);
-  if (!rows.is() || !table_props.is()) return false;
-  sal_Int16 relative_sum = 0;
-  try {
-    table_props->getPropertyValue("TableColumnRelativeSum") >>= relative_sum;
-  } catch (const css::uno::Exception&) {
-    return false;
-  }
-  if (relative_sum <= 0) return false;
-  std::vector<std::vector<sal_Int32>> row_edges(rows->getCount());
-  for (sal_Int32 r = 0; r < rows->getCount(); r++) {
-    css::uno::Sequence<css::text::TableColumnSeparator> separators;
-    try {
-      Reference<css::beans::XPropertySet> row_props(rows->getByIndex(r), UNO_QUERY);
-      if (!row_props.is()) return false;
-      row_props->getPropertyValue("TableColumnSeparators") >>= separators;
-    } catch (const css::uno::Exception&) {
-      return false;
-    }
-    std::vector<sal_Int32>& edges = row_edges[r];
-    edges.push_back(0);
-    for (const css::text::TableColumnSeparator& separator : separators) {
-      edges.push_back(separator.Position);
-    }
-    edges.push_back(relative_sum);
-    std::ranges::sort(edges);
-  }
-  // Edges of different rows within half a percent of each other are one
-  // edge: the importers round separator positions per row. Two edges of the
-  // same row are always two edges, however close: a narrow column (a Word
-  // gridAfter of a few twips) is still a column its cell occupies.
-  struct Edge {
-    sal_Int32 position;
-    size_t row;
-    size_t place;
-  };
-  std::vector<Edge> all_edges;
-  for (size_t r = 0; r < row_edges.size(); r++) {
-    for (size_t i = 0; i < row_edges[r].size(); i++) {
-      all_edges.push_back({row_edges[r][i], r, i});
-    }
-  }
-  std::ranges::sort(all_edges, {}, &Edge::position);
-  const sal_Int32 tolerance = std::max<sal_Int32>(1, relative_sum / 200);
-  std::vector<std::vector<int32_t>> edge_column(row_edges.size());
-  for (size_t r = 0; r < row_edges.size(); r++) {
-    edge_column[r].assign(row_edges[r].size(), 0);
-  }
-  int32_t grid_lines = 0;
-  sal_Int32 cluster_start = 0;
-  std::set<size_t> cluster_rows;
-  for (const Edge& edge : all_edges) {
-    if (grid_lines == 0 || edge.position - cluster_start > tolerance ||
-        cluster_rows.contains(edge.row)) {
-      grid_lines++;
-      cluster_start = edge.position;
-      cluster_rows.clear();
-    }
-    cluster_rows.insert(edge.row);
-    edge_column[edge.row][edge.place] = grid_lines - 1;
-  }
-  if (grid_lines < 2) return false;
-  std::map<int32_t, std::vector<officev1::TableCellData*>> by_row;
-  for (officev1::TableCellData& cell : *out->mutable_cells()) {
-    if (cell.row() < 0 || cell.column() < 0) continue;
-    by_row[cell.row()].push_back(&cell);
-  }
-  for (auto& [row, cells] : by_row) {
-    if (row < 0 || static_cast<size_t>(row) >= row_edges.size()) continue;
-    const std::vector<sal_Int32>& edges = row_edges[row];
-    // A cell's name letter is its box's place in the row, and the row's
-    // separators bound those boxes. The boxes a vertical merge covers are
-    // not named, so a row under a merged cell names fewer cells than it has
-    // boxes ("B2", "C2" beside a covered A2); indexing the edges by the name
-    // keeps those cells on their own columns. A row whose boxes and
-    // separators disagree (split cells) keeps its name-derived positions.
-    int32_t last_box = -1;
-    for (const officev1::TableCellData* cell : cells) {
-      last_box = std::max(last_box, cell->column());
-    }
-    if (edges.size() < static_cast<size_t>(last_box) + 2) continue;
-    for (officev1::TableCellData* cell : cells) {
-      const size_t box = static_cast<size_t>(cell->column());
-      const int32_t left = edge_column[row][box];
-      const int32_t right = edge_column[row][box + 1];
-      cell->set_column(left);
-      cell->set_column_span(std::max<int32_t>(1, right - left));
-    }
-  }
-  out->set_columns(grid_lines - 1);
-  return true;
 }
 
 bool emit_table(const Reference<css::text::XTextTable>& table, int32_t index,
                 const Reference<css::text::XTextViewCursor>& cursor,
-                CaretSpace* space, const PartSelection& parts,
+                CaretSpace* space, const PartSelection& parts, ListLabels* labels,
                 SelectionProbe* probe, const EmitFn& emit_fn, Warner& warner) {
   officev1::StreamPagesResponse event;
   officev1::TableData* out = event.mutable_table();
@@ -2262,6 +2188,7 @@ bool emit_table(const Reference<css::text::XTextTable>& table, int32_t index,
       cell_out->set_column(column);
       cell_out->set_name(cell_name);
       cell_out->set_text(shown_text(cell));
+      fill_cell_paragraphs(cell, label + " cell " + cell_name, labels, cell_out, warner);
       cell_out->set_row_span(1);
       cell_out->set_column_span(1);
       Reference<css::beans::XPropertySet> cell_props(cell, UNO_QUERY);
@@ -2376,6 +2303,7 @@ void flatten_text_runs(const Reference<css::text::XText>& text,
       separator->clear_field_code();
       separator->clear_field_target();
       separator->clear_escapement();
+      separator->clear_checked();
     }
     fill_runs(paragraph, label, runs, nullptr, marks, warner);
     if (before > 0 && runs->size() == before + 1) runs->RemoveLast();
@@ -2978,8 +2906,8 @@ bool emit_draw_shapes(const Reference<css::text::XTextDocument>& text_doc,
 bool emit_text_frames(const Reference<css::text::XTextDocument>& text_doc,
                       const Reference<css::text::XTextViewCursor>& cursor,
                       CaretSpace* space, MarkerCollector* marks,
-                      const PartSelection* table_parts, SelectionProbe* probe,
-                      int32_t* table_index, const EmitFn& emit_fn,
+                      const PartSelection* table_parts, ListLabels* labels,
+                      SelectionProbe* probe, int32_t* table_index, const EmitFn& emit_fn,
                       Warner& warner) {
   Reference<css::text::XTextFramesSupplier> supplier(text_doc, UNO_QUERY);
   if (!supplier.is()) return true;
@@ -3075,8 +3003,8 @@ bool emit_text_frames(const Reference<css::text::XTextDocument>& text_doc,
       warner.warn(label + " table walk failed", error);
     }
     for (const Reference<css::text::XTextTable>& table : tables) {
-      if (!emit_table(table, *table_index, cursor, space, *table_parts, probe,
-                      emit_fn, warner)) {
+      if (!emit_table(table, *table_index, cursor, space, *table_parts,
+                      labels, probe, emit_fn, warner)) {
         return false;
       }
       (*table_index)++;
@@ -5049,6 +4977,7 @@ bool emit_text_content(const Reference<css::text::XTextDocument>& text_doc,
       parts.wants(officev1::DOCUMENT_PART_LINE_RECTS) ? probe : nullptr;
   // Body tables first, then the tables text frames hold, in one index space.
   int32_t table_index = 0;
+  ListLabels labels(text_doc, parts.hidden);
   if (want_paragraphs || want_tables || want_markers) {
     Reference<css::container::XEnumerationAccess> body(text_doc->getText(),
                                                        UNO_QUERY);
@@ -5059,7 +4988,6 @@ bool emit_text_content(const Reference<css::text::XTextDocument>& text_doc,
     Reference<css::container::XEnumeration> elements = body->createEnumeration();
     int32_t paragraph_index = 0;
     int64_t annotation_offset = 0;
-    ListLabels labels(text_doc, parts.hidden);
     // When only markers want the body walk, the caret and line-rectangle
     // measurements behind the unselected paragraph part stay skipped.
     Reference<css::text::XTextViewCursor> paragraph_cursor =
@@ -5070,7 +4998,7 @@ bool emit_text_content(const Reference<css::text::XTextDocument>& text_doc,
       if (table.is()) {
         if (want_tables) {
           if (!emit_table(table, table_index, cursor, &caret_space, parts,
-                          probe, emit_fn, warner)) {
+                          &labels, probe, emit_fn, warner)) {
             return false;
           }
         }
@@ -5118,7 +5046,7 @@ bool emit_text_content(const Reference<css::text::XTextDocument>& text_doc,
   }
   if (parts.wants(officev1::DOCUMENT_PART_TEXT_FRAMES)) {
     if (!emit_text_frames(text_doc, cursor, &caret_space, marks,
-                          want_tables ? &parts : nullptr, probe, &table_index,
+                          want_tables ? &parts : nullptr, &labels, probe, &table_index,
                           emit_fn, warner)) {
       return false;
     }
@@ -5999,6 +5927,8 @@ void pin_file_name_fields(const Reference<css::frame::XModel>& model,
 // the walks, so a redaction that would have to reach into them is refused.
 constexpr int kMaxRedactionNesting = kMaxPortionNesting;
 
+constexpr std::array kLinkProperties{"HyperLinkURL", "HyperLinkName", "HyperLinkTarget"};
+
 // One walk over the loaded document's text. kReplace rewrites every
 // occurrence of a piece to glyphs; kVerify only looks, and its first find
 // is the refusal. A region a walk can neither rewrite nor see into
@@ -6270,6 +6200,10 @@ void collect_segments(const Reference<css::container::XEnumerationAccess>& porti
       // Expected probe result: a portion without a type is plain text.
       type = "Text";
     }
+    if (type == "Footnote" || type == "LineBreak") {
+      // A link can go over them, with the address of its text.
+      for (const char* name : kLinkProperties) redact_property(props, name, region + " (a hyperlink)", walk);
+    }
     if (type == "Text") {
       const rtl::OUString stored = range->getString();
       const CodePoints shown = code_points(oustring(in_its_font(utf8(stored), props)));
@@ -6494,9 +6428,7 @@ void redact_paragraph(const Reference<css::container::XEnumerationAccess>& parag
   if (walk.refused() || segments.empty()) return;
   for (const TextSegment& segment : segments) {
     walk.repeats.add_heading(Reference<css::beans::XPropertySet>(paragraph, UNO_QUERY), segment.text, segment.stored);
-    for (const char* name : {"HyperLinkURL", "HyperLinkName", "HyperLinkTarget"}) {
-      redact_property(segment.props, name, region + " (a hyperlink)", walk);
-    }
+    for (const char* name : kLinkProperties) redact_property(segment.props, name, region + " (a hyperlink)", walk);
   }
   if (walk.refused()) return;
   CodePoints joined;

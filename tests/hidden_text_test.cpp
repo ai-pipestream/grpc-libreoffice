@@ -48,6 +48,9 @@ void verify_content_controls_are_read() {
   const std::string box =
       R"(<w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val="1"/></w14:checkbox></w:sdtPr><w:sdtContent>)" +
       words("☒") + "</w:sdtContent></w:sdt>";
+  const std::string empty_box =
+      R"(<w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val="0"/></w14:checkbox></w:sdtPr><w:sdtContent>)" +
+      words("☐") + "</w:sdtContent></w:sdt>";
   const std::string link =
       R"(<w:hyperlink w:anchor="top">)" + words("link") + "</w:hyperlink>";
   const auto events = events_of(
@@ -56,6 +59,7 @@ void verify_content_controls_are_read() {
                     "</w:p><w:p>" + box + words(" done") + "</w:p><w:p>" +
                     control(words("outer ") + control(words("inner"))) + words(" end") +
                     "</w:p><w:p>" + control(link) + words(" after") +
+                    "</w:p><w:p>" + empty_box + words(" open") +
                     "</w:p><w:tbl><w:tblGrid><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"3000\"/>"
                     "</w:tblGrid><w:tr><w:tc><w:p>" +
                     words("a") + "</w:p></w:tc><w:tc><w:p>" + control(words("filled in")) +
@@ -67,6 +71,34 @@ void verify_content_controls_are_read() {
           "a content control's text is read, got: " + run_text(paragraphs[0]));
   require(run_text(paragraphs[1]) == "☒ done",
           "a checkbox's mark is read, got: " + run_text(paragraphs[1]));
+  const auto& ticked = paragraphs[1].runs();
+  require(ticked[0].text() == "☒" && ticked[0].has_checked() && ticked[0].checked() && !ticked[1].has_checked(),
+          "the mark of a checkbox says that it is checked, and the text beside it does not");
+  require(paragraphs[4].runs_size() == 2 && paragraphs[4].runs(0).has_checked() && !paragraphs[4].runs(0).checked(),
+          "the mark of an empty checkbox says so");
+  require(!paragraphs[0].runs(1).has_checked(), "the text of another control is no checkbox");
+  // Word puts a box that is alone around its paragraph or its cell.
+  const auto around = [](const char* state, const std::string& inside) {
+    return R"(<w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val=")" + std::string(state) + R"("/></w14:checkbox></w:sdtPr><w:sdtContent>)" + inside +
+           "</w:sdtContent></w:sdt>";
+  };
+  const std::string sized = R"(<w:pPr><w:rPr><w:sz w:val="16"/></w:rPr></w:pPr>)";
+  const auto alone = events_of(
+      "docx",
+      word_document(around("1", "<w:p>" + sized + words("☒") + "</w:p>") + "<w:p>" + words("x") +
+                    "</w:p><w:tbl><w:tblGrid><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"3000\"/></w:tblGrid><w:tr>" +
+                    around("0", "<w:tc><w:p>" + sized + words("☐") + "</w:p></w:tc>") + "<w:tc><w:p>" + words("y") +
+                    "</w:p></w:tc></w:tr></w:tbl><w:p/>"),
+      "all-but-pages");
+  const auto lines = paragraphs_of(alone);
+  require(lines[0].runs(0).has_checked() && lines[0].runs(0).checked() && !lines[1].runs(0).has_checked(),
+          "a box around a paragraph says that it is checked, and the next paragraph has none");
+  for (const auto& event : alone) {
+    if (!event.has_table()) continue;
+    const auto& mark = event.table().cells(0).paragraphs(0).runs(0);
+    require(mark.has_checked() && !mark.checked() && !event.table().cells(1).paragraphs(0).runs(0).has_checked(),
+            "a box around a cell says that it is not checked");
+  }
   require(run_text(paragraphs[2]) == "outer inner end",
           "a control inside a control is read, got: " + run_text(paragraphs[2]));
   require(run_text(paragraphs[3]) == "link after",
@@ -734,6 +766,197 @@ void verify_slide_comments_leave_no_marker() {
   require(commented.images == plain.images, "a comment does not change the image of its slide");
 }
 
+// A cell of a text table has its paragraphs with their runs, and the document
+// has their looks and links in the cell.
+void verify_runs_in_cells() {
+  const std::string row = "<w:tr>", cell = "<w:tc>", end = "</w:tc>";
+  const std::string item = R"(<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>)";
+  const auto table_of = [](const std::vector<officev1::StreamPagesResponse>& events) {
+    for (const auto& event : events) {
+      if (event.has_table()) return event.table();
+    }
+    require(false, "the table arrives");
+    return officev1::TableData();
+  };
+  const std::string document = word_document(
+      R"(<w:tbl><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>)" + row + cell +
+          R"(<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Head</w:t></w:r></w:p>)" + end + cell +
+          R"x(<w:p><w:r><w:t xml:space="preserve">see </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> HYPERLINK "https://example.com/a" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>this</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>)x" +
+          end + "</w:tr>" + row + cell + item + words("one") + "</w:p>" + item + words("two") + "</w:p>" + end + cell + "<w:p/>" +
+          end + "</w:tr></w:tbl><w:p>" + words("after") + "</w:p>" + item + words("three") + "</w:p>",
+      R"(<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>)");
+  const auto events = events_of("docx", document, "all-but-pages");
+  const officev1::TableData table = table_of(events);
+  require(table.cells_size() == 4, "the table has its cells");
+  for (const officev1::TableCellData& one : table.cells()) {
+    std::string text;
+    for (const officev1::Paragraph& paragraph : one.paragraphs()) text += (paragraph.index() > 0 ? "\n" : "") + run_text(paragraph);
+    require(text == one.text(), "the paragraphs of " + one.name() + " are its text, got: " + text);
+  }
+  require(table.cells(0).paragraphs(0).runs(0).weight() > 100, "the head is bold");
+  const auto& link = table.cells(1).paragraphs(0);
+  require(link.runs_size() == 2 && link.runs(1).hyperlink_url() == "https://example.com/a", "the link has its address");
+  const auto& items = table.cells(2).paragraphs();
+  require(items.size() == 2 && items[0].list_label() == "1." && items[1].list_label() == "2." && items[1].list_number() == 1,
+          "the items of a list in a cell have their labels");
+  require(paragraphs_of(events)[1].list_label() == "3." && paragraphs_of(events)[1].list_number() == 1,
+          "the list goes on after the table");
+  grlibre::DoclingMapper mapper;
+  for (const auto& event : events) mapper.consume(event);
+  const auto& cells = mapper.document().tables(0).data().table_cells();
+  require(cells[0].spans_size() == 1 && cells[0].spans(0).formatting().bold(), "the document has the head in bold");
+  bool linked = false;
+  for (const auto& span : cells[1].spans()) {
+    if (span.hyperlink().empty()) continue;
+    linked = span.range().start() == 4 && span.range().end() == 8 && span.hyperlink() == "https://example.com/a";
+  }
+  require(linked, "the document has the link on its word");
+}
+
+// The mark of a note and a break beside a picture are in the paragraphs of a
+// cell as they are in its text, so its formatting reaches the document.
+void verify_marks_in_cells() {
+  const std::string bold = "<w:r><w:rPr><w:b/></w:rPr><w:t>", cell = "<w:tc><w:p>", end = "</w:p></w:tc>";
+  const auto events = events_of(
+      "docx",
+      word_document(R"(<w:tbl><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr>)" + cell + bold +
+                        R"(Hello</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r>)" + words(" world") + end + cell + bold +
+                        R"(one</w:t></w:r><w:r><w:br w:type="textWrapping" w:clear="all"/></w:r>)" + words("two") + end +
+                        "</w:tr></w:tbl><w:p/>",
+                    "", R"(<w:footnote w:id="2"><w:p><w:r><w:t>below</w:t></w:r></w:p></w:footnote>)"),
+      "all-but-pages");
+  grlibre::DoclingMapper mapper;
+  for (const auto& event : events) {
+    mapper.consume(event);
+    if (!event.has_table()) continue;
+    const auto& cells = event.table().cells();
+    require(cells[0].text() == "Hello1 world" && run_text(cells[0].paragraphs(0)) == cells[0].text(),
+            "the cell has the mark of its note, got: " + run_text(cells[0].paragraphs(0)));
+    require(cells[0].paragraphs(0).runs(1).field_code() == "Footnote", "the mark says that it is one");
+    require(cells[1].text() == "one\ntwo" && run_text(cells[1].paragraphs(0)) == cells[1].text(),
+            "the cell has its line break, got: " + run_text(cells[1].paragraphs(0)));
+  }
+  for (const auto& cell_out : mapper.document().tables(0).data().table_cells()) {
+    require(cell_out.spans_size() > 0 && cell_out.spans(0).formatting().bold(), "the document has the bold start of " + cell_out.text());
+  }
+}
+
+// Options that hide the body's characters from `start` to `end`.
+officev1::StreamOptions hiding(int start, int end) {
+  officev1::StreamOptions options;
+  options.add_redact_spans()->set_char_start(start);
+  options.mutable_redact_spans(0)->set_char_end(end);
+  return options;
+}
+
+// The address on the mark of a note in the body does not reach the PDF.
+void verify_link_of_a_note() {
+  const officev1::StreamOptions options = hiding(7, 10);
+  std::vector<std::string> chunks;
+  run_with_extras("pdf", "fodt", commented_document("Save 1 now <text:a xmlns:xlink=\"http://www.w3.org/1999/xlink\" xlink:href=\"https://example.com/now\">see"
+           "<text:note text:note-class=\"footnote\"><text:note-citation>1</text:note-citation><text:note-body><text:p>n</text:p></text:note-body></text:note>"
+           "</text:a>", ""), options, &chunks);
+  const std::string pdf = fold_pdf(chunks);
+  require(pdf.contains("https://example.com/") && !pdf.contains("https://example.com/now"), "the address of a note's link is hidden");
+}
+
+// Outside cells a clearing line break is a marker, whether or not markers are asked for.
+void verify_breaks_outside_cells() {
+  const std::string broken = words("one") + R"(<w:r><w:br w:type="textWrapping" w:clear="all"/></w:r>)" + words("two");
+  const std::string document = word_document(
+      R"(<w:p><w:pPr><w:framePr w:w="3000" w:h="1500" w:hRule="exact" w:hAnchor="page" w:x="3000" w:y="3000"/></w:pPr>)" + broken +
+          "</w:p><w:p>" + words("body") + R"(<w:r><w:footnoteReference w:id="2"/></w:r></w:p>)",
+      "", R"(<w:footnote w:id="2"><w:p>)" + broken + "</w:p></w:footnote>");
+  for (const char* parts : {"6,13", "all-but-pages"}) {
+    int found = 0;
+    for (const auto& event : events_of("docx", document, parts)) {
+      if (!event.has_footnote() && !event.has_text_frame()) continue;
+      const auto& runs = event.has_footnote() ? event.footnote().runs() : event.text_frame().runs();
+      std::string text;
+      for (const auto& run : runs) text += run.text();
+      require(text == "onetwo", std::string("the runs do not depend on the parts, with ") + parts + ": " + text);
+      found++;
+    }
+    require(found == 2, "the note and the frame arrive");
+  }
+}
+
+// Whether a box is checked is hidden with its mark, and the break between two
+// paragraphs of a frame is no mark.
+void verify_state_of_hidden_boxes() {
+  const std::string box = R"(<w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val="1"/></w14:checkbox></w:sdtPr><w:sdtContent>)" +
+                          words("☒") + "</w:sdtContent></w:sdt>";
+  const officev1::StreamOptions options = hiding(0, 3);
+  const std::string line = "<w:p>" + box + words(" ill") + "</w:p>";
+  const std::string table = "<w:tbl><w:tblGrid><w:gridCol w:w=\"3000\"/></w:tblGrid><w:tr><w:tc>" + line + "</w:tc></w:tr></w:tbl>";
+  const auto check = [](const google::protobuf::RepeatedPtrField<officev1::TextRun>& runs) {
+    require(runs[0].text() == "█" && !runs[0].has_checked(), "a hidden box does not say that it is checked, got: " + runs[0].text());
+  };
+  for (const auto& event : events_of("docx", word_document(line + table + "<w:p/>"), "all-but-pages", options)) {
+    if (event.has_paragraph() && event.paragraph().index() == 0) check(event.paragraph().runs());
+    if (event.has_table()) check(event.table().cells(0).paragraphs(0).runs());
+  }
+  // Nor does the label in the control tell it.
+  std::string labeled = line;
+  labeled.insert(labeled.find("</w:sdtContent>"), "<w:r><w:rPr><w:b/></w:rPr><w:t> Yes</w:t></w:r>");
+  for (const auto& event : events_of("docx", word_document(labeled + "<w:p/>"), "all-but-pages", options)) {
+    if (!event.has_paragraph() || event.paragraph().index() != 0) continue;
+    for (const auto& run : event.paragraph().runs()) require(!run.has_checked(), "the state shows on: " + run.text());
+  }
+  const std::string framed = R"(<w:p><w:pPr><w:framePr w:w="3000" w:h="1500" w:hRule="exact" w:hAnchor="page" w:x="3000" w:y="3000"/></w:pPr>)";
+  bool frame = false;
+  for (const auto& event : events_of("docx", word_document(framed + words("opt ") + box + "</w:p>" + framed + words("next") +
+                                                           "</w:p><w:p>" + words("body") + "</w:p>"), "all-but-pages")) {
+    if (!event.has_text_frame()) continue;
+    const auto& runs = event.text_frame().runs();
+    require(runs.size() == 4 && runs[1].checked() && runs[2].text() == "\n" && !runs[2].has_checked(),
+            "the break after a box is no box");
+    frame = true;
+  }
+  require(frame, "the frame arrives");
+}
+
+// What a redaction hides in a cell is hidden in its paragraphs.
+void verify_redaction_in_cells() {
+  const std::string secret = "<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Mi</w:t></w:r>" + words("ller left") + "</w:p>";
+  for (const auto& event : events_of(
+           "docx",
+           word_document("<w:p>" + words("See Mille here") + "</w:p><w:tbl><w:tblGrid><w:gridCol w:w=\"3000\"/></w:tblGrid><w:tr><w:tc>" +
+                         secret + "</w:tc></w:tr></w:tbl><w:p/>"),
+           "all-but-pages", hiding(4, 9))) {
+    if (!event.has_table()) continue;
+    const std::string text = run_text(event.table().cells(0).paragraphs(0));
+    require(text == "█████r left" && text == event.table().cells(0).text(), "the cell hides the name, got: " + text);
+  }
+  // The name of a section in a cell is not given out, so it refuses nothing.
+  bool table = false;
+  for (const auto& event : events_of("fodt", commented_document("Save 1 now</text:p><table:table xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\"><table:table-column/>"
+           "<table:table-row><table:table-cell><text:section text:name=\"Section1\"><text:p>in 1</text:p></text:section>"
+           "</table:table-cell></table:table-row></table:table><text:p>end", ""), "all-but-pages", hiding(5, 6))) {
+    if (!event.has_table()) continue;
+    table = true;
+    require(run_text(event.table().cells(0).paragraphs(0)) == "in █" && event.table().cells(0).paragraphs(0).section().empty(),
+            "the text of a section in a cell is hidden");
+  }
+  require(table, "the table with a section arrives");
+  // Nor does a link over a clearing line break or a note, or what a reference points at.
+  const std::string link = "<text:a xlink:href=\"https://example.com/now\" office:name=\"now\">";
+  int links = 0;
+  for (const auto& event : events_of("fodt", commented_document("Save 1 now <text:reference-mark text:name=\"now\"/></text:p><table:table xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\"><table:table-column/>"
+           "<table:table-row><table:table-cell><text:p xmlns:xlink=\"http://www.w3.org/1999/xlink\">" + link +
+           "top<text:line-break xmlns:loext=\"urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0\" loext:clear=\"all\"/>bot"
+           "<text:note text:note-class=\"footnote\"><text:note-citation>1</text:note-citation><text:note-body><text:p>n</text:p></text:note-body></text:note>end</text:a>"
+           " <text:reference-ref text:reference-format=\"page\" text:ref-name=\"now\">1</text:reference-ref></text:p>"
+           "</table:table-cell></table:table-row></table:table><text:p>end", ""), "all-but-pages", hiding(7, 10))) {
+    if (!event.has_table()) continue;
+    for (const auto& run : event.table().cells(0).paragraphs(0).runs()) {
+      links += run.hyperlink_url() == "https://example.com/███";
+      require(run.field_target().empty(), "a field in a cell names no target");
+    }
+  }
+  require(links == 5, "every part of the link is hidden, got: " + std::to_string(links));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -761,6 +984,12 @@ int main(int argc, char** argv) {
   check("bookmarks", verify_redaction_with_overlapping_bookmarks);
   check("form", verify_form_field_in_a_content_control);
   check("comments", verify_slide_comments_leave_no_marker);
+  check("cells", verify_runs_in_cells);
+  check("cell-redaction", verify_redaction_in_cells);
+  check("cell-marks", verify_marks_in_cells);
+  check("breaks-outside-cells", verify_breaks_outside_cells);
+  check("note-link", verify_link_of_a_note);
+  check("hidden-boxes", verify_state_of_hidden_boxes);
   require(found, "no check is named " + only);
   std::println("hidden_text_test OK");
   return 0;

@@ -3,6 +3,7 @@
 #pragma once
 
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -80,6 +81,21 @@ css::uno::Reference<css::text::XTextField> portion_field(
 // Whether a portion of this type only holds other portions: a content
 // control, or an annotated stretch of text.
 bool nests_portions(const rtl::OUString& type);
+
+// Whether the checkbox that a portion is stands checked; nothing for any other
+// portion.
+std::optional<bool> checkbox_state(const rtl::OUString& type,
+                                   const css::uno::Reference<css::beans::XPropertySet>& props);
+
+// The same for a checkbox that Word puts around a whole paragraph or cell. The
+// office core keeps that one only as what to write back.
+std::optional<bool> checkbox_state(
+    const css::uno::Reference<css::container::XEnumerationAccess>& paragraph);
+
+// What a portion that is no text adds to the text around it: the label of a
+// note, or a line break that ends beside a picture. Empty for most.
+std::string mark_text(const rtl::OUString& type, const css::uno::Reference<css::text::XTextRange>& range,
+                      const css::uno::Reference<css::beans::XPropertySet>& props);
 
 // The portions inside such a portion; empty when it does not give them.
 css::uno::Reference<css::container::XEnumerationAccess> nested_portions(

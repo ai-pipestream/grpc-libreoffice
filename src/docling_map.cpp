@@ -14,6 +14,8 @@
 
 #include <google/protobuf/timestamp.pb.h>
 
+#include "cell_runs.h"
+
 namespace grlibre {
 
 namespace docv1 = ai::pipestream::document::v1;
@@ -870,10 +872,8 @@ void DoclingMapper::fold_table(const officev1::TableData& table,
   data->set_num_rows(table.rows());
   data->set_num_cols(table.columns());
   for (const officev1::TableCellData& cell : table.cells()) {
-    // A split or merged office cell has no base-grid position of its own,
-    // but its name anchors at one; placing it there with its merge spans is
-    // what makes a merged table structurally readable. Only a name that
-    // anchors nowhere has nowhere to go.
+    // A split or merged office cell has no base-grid position of its own, but
+    // its name anchors at one. A name that anchors nowhere has nowhere to go.
     int row = cell.row();
     int column = cell.column();
     if ((row < 0 || column < 0)
@@ -882,11 +882,11 @@ void DoclingMapper::fold_table(const officev1::TableData& table,
       column = -1;
     }
     if (row < 0 || column < 0) {
-      // Kept as a cell under its own name, outside the grid, so a table
-      // consumer still sees its text.
+      // Kept as a cell under its own name, outside the grid.
       docv1::TableCell* unplaced = data->add_unplaced_cells();
       if (!cell.name().empty()) unplaced->set_source_name(cell.name());
       unplaced->set_text(cell.text());
+      add_run_spans(cell_runs(cell), unplaced->mutable_spans(), "");
       continue;
     }
     int row_span = std::max(1, cell.row_span());
@@ -900,6 +900,7 @@ void DoclingMapper::fold_table(const officev1::TableData& table,
     out->set_row_span(row_span);
     out->set_col_span(col_span);
     out->set_text(cell.text());
+    add_run_spans(cell_runs(cell), out->mutable_spans(), "");
     if (!cell.line_rects().empty()) {
       docv1::BoundingBox box;
       if (cell_bbox(cell.line_rects(), &box)) *out->mutable_bbox() = box;
@@ -919,9 +920,7 @@ void DoclingMapper::fold_table(const officev1::TableData& table,
         out->set_col_span(1);
       }
     }
-    // Several cells can anchor at one slot when a base cell was split, so
-    // the first cell placed there keeps it: the base cell is emitted before
-    // the pieces split out of it.
+    // A slot keeps the first of its cells: a split base cell precedes its pieces.
     std::set<std::pair<int, int>> filled;
     for (const docv1::TableCell& cell : data->table_cells()) {
       // Merged or irregular office tables can report cells beyond the
@@ -936,6 +935,7 @@ void DoclingMapper::fold_table(const officev1::TableData& table,
       docv1::TableCell* slot =
           out_row->mutable_cells(cell.start_col_offset_idx());
       slot->set_text(cell.text());
+      *slot->mutable_spans() = cell.spans();
       slot->set_row_span(cell.row_span());
       slot->set_col_span(cell.col_span());
       slot->set_end_row_offset_idx(cell.end_row_offset_idx());
