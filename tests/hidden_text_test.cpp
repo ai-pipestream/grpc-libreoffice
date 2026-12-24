@@ -874,17 +874,20 @@ void verify_list_labels() {
       list_of(1, list_level(0, "decimal", "%1.") + list_level(1, "lowerLetter", "(%2)") + list_level(2, "upperRoman", "%1.%3")) +
       list_of(2, list_level(0, "bullet", "\uF0B7", "Symbol") + list_level(1, "bullet", "o", "Courier New") + list_level(2, "bullet", "–")) +
       list_of(3, list_level(0, "none", "")) + use_of(1, 1) + use_of(2, 2) + use_of(3, 3) +
-      use_of(4, 1, R"(<w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride>)");
+      use_of(4, 1, R"(<w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride>)") + use_of(5, 1) +
+      use_of(6, 1, R"(<w:lvlOverride w:ilvl="0">)" + list_level(0, "bullet", "★") + "</w:lvlOverride>") + use_of(7, 2);
   require_labels("docx",
                  word_document(list_item(1, 0, "one") + list_item(1, 1, "one a") + list_item(2, 0, "dot") +
                                    list_item(2, 1, "ring") + list_item(2, 2, "dash") + "<w:p>" + words("text") + "</w:p>" +
                                    list_item(1, 0, "two") + list_item(1, 2, "two one") + list_item(4, 0, "again") +
-                                   list_item(4, 1, "again a") + list_item(3, 0, "bare"),
+                                   list_item(4, 1, "again a") + list_item(3, 0, "bare") + list_item(5, 0, "goes on") +
+                                   list_item(4, 0, "and on") + list_item(6, 0, "star") + list_item(7, 0, "other dot"),
                                numbering),
                  {{"one", 0, "1.", true, 1}, {"one a", 1, "(a)", true, 1}, {"dot", 0, "•", false, 2},
                   {"ring", 1, "o", false, 2}, {"dash", 2, "–", false, 2}, {"text", -1, "", false, 0},
                   {"two", 0, "2.", true, 1}, {"two one", 2, "2.I", true, 1}, {"again", 0, "1.", true, 3},
-                  {"again a", 1, "(a)", true, 3}, {"bare", 0, "", false, 4}});
+                  {"again a", 1, "(a)", true, 3}, {"bare", 0, "", false, 4}, {"goes on", 0, "2.", true, 3},
+                  {"and on", 0, "3.", true, 3}, {"star", 0, "★", false, 5}, {"other dot", 0, "•", false, 6}});
   // In OpenDocument a heading without a number is in the list of the outline.
   const std::string open = symbol_text_document(
       R"(<text:h text:outline-level="1">Head</text:h><text:list text:style-name="N"><text:list-item><text:p>first</text:p></text:list-item><text:list-item><text:p>second</text:p></text:list-item></text:list><text:list><text:list-item><text:p>plain</text:p></text:list-item></text:list>)",
@@ -912,7 +915,7 @@ void verify_fonts_of_list_labels() {
   add("bullet", "\uF0FC", "wingdings", "✓");
   add("bullet", "l", "Wingdings", "●");
   add("bullet", "l", "Arial", "l");
-  add("bullet", "\uF070", "Wingdings", "❐", symbol);
+  add("bullet", "\uF070", "Wingdings", "□", symbol);
   add("bullet", "a", "Courier New", "a", symbol);
   add("bullet", "a", "Symbol", "α");
   add("bullet", "", "Arial", "");

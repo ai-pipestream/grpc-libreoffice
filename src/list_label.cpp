@@ -28,9 +28,9 @@ struct Bullet {
 // The bullets that word processors offer from fonts of signs, which documents
 // store as codes of those fonts. A font of one byte has its codes shifted into
 // the private use area, or as they are.
-constexpr std::array<Bullet, 35> kBullets = {{
+constexpr std::array<Bullet, 37> kBullets = {{
     {"wingdings", 0xF046, u'☞'},   {"wingdings", 0xF06C, u'●'},   {"wingdings", 0xF06E, u'■'},
-    {"wingdings", 0xF06F, u'□'},   {"wingdings", 0xF070, u'❐'},   {"wingdings", 0xF071, u'❑'},
+    {"wingdings", 0xF06F, u'□'},   {"wingdings", 0xF070, u'□'},   {"wingdings", 0xF071, u'❑'},
     {"wingdings", 0xF072, u'❒'},   {"wingdings", 0xF073, u'⬧'},   {"wingdings", 0xF074, u'⧫'},
     {"wingdings", 0xF075, u'◆'},   {"wingdings", 0xF076, u'❖'},   {"wingdings", 0xF077, u'⬥'},
     {"wingdings", 0xF09F, u'•'},   {"wingdings", 0xF0A1, u'○'},   {"wingdings", 0xF0A4, u'◉'},
@@ -41,6 +41,7 @@ constexpr std::array<Bullet, 35> kBullets = {{
     {"wingdings 2", 0xF052, u'☑'}, {"wingdings 2", 0xF0A3, u'□'}, {"webdings", 0xF034, u'▸'},
     {"starbats", 0xF095, u'•'},    {"opensymbol", 0xE00A, u'■'},  {"opensymbol", 0xE00B, u'□'},
     {"opensymbol", 0xE00C, u'◆'},  {"starsymbol", 0xE00A, u'■'},
+    {"starsymbol", 0xE00B, u'□'},   {"starsymbol", 0xE00C, u'◆'},
 }};
 
 // The bullet as its font shows it, where the table above has it; the bullet
@@ -86,12 +87,11 @@ const ListLabels::Level& ListLabels::level_of(const Reference<css::beans::XPrope
   return levels_.emplace(std::pair(style, level), std::move(read)).first->second;
 }
 
-int32_t ListLabels::number_of(const rtl::OUString& list, const rtl::OUString& style, sal_Int16 level) {
+int32_t ListLabels::number_of(const rtl::OUString& list, const rtl::OUString& style, bool apart) {
   const auto known = lists_.find({list, style});
   if (known != lists_.end()) return latest_[list] = known->second;
-  // A deeper level can have a list style of its own inside the same list.
-  if (const auto around = latest_.find(list); level > 0 && around != latest_.end()) return around->second;
-  const auto number = static_cast<int32_t>(lists_.size()) + 1;
+  const auto around = latest_.find(list);
+  const int32_t number = apart || around == latest_.end() ? ++count_ : around->second;
   lists_.emplace(std::pair(list, style), number);
   return latest_[list] = number;
 }
@@ -129,7 +129,13 @@ void ListLabels::read(const Reference<css::beans::XPropertySet>& paragraph,
   // Every heading of an OpenDocument text is in the outline's list, also one
   // without a number.
   const bool plain_heading = rules.none && label.empty() && out->outline_level() > 0;
-  if (!list.isEmpty() && !plain_heading) out->set_list_number(number_of(list, style, level));
+  if (list.isEmpty() || plain_heading) return;
+  // Another style goes on with the count, unless it says to start again. One
+  // with bullets has no count to go on with. A deeper level is in the list
+  // around it.
+  sal_Bool restarts = false;
+  paragraph->getPropertyValue("ParaIsNumberingRestart") >>= restarts;
+  out->set_list_number(number_of(list, style, level == 0 && (restarts || !rules.numbered)));
 }
 
 }  // namespace grlibre
