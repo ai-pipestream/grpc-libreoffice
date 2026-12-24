@@ -114,14 +114,9 @@ const ListLabels::Level& ListLabels::level_of(const Reference<css::beans::XPrope
 int32_t ListLabels::number_of(const rtl::OUString& list, const rtl::OUString& style, sal_Int16 level, bool numbered,
                               bool restarts) {
   Current& current = current_[list];
-  int32_t number = numbered ? current.counted : 0;
-  if (level > 0) {
-    if (number == 0) number = current.number;
-    if (number == 0) number = ++count_;
-    return current.number = number;
-  }
+  if (level > 0) return current.number != 0 ? current.number : current.number = ++count_;
   const auto [known, first] = lists_.try_emplace({list, style}, 0);
-  if (!numbered) number = known->second;
+  int32_t number = numbered ? current.counted : known->second;
   // The outermost level can come after the deeper ones it is around.
   if (number == 0 && !current.begun) number = current.number;
   if (number == 0 || (first && restarts)) number = ++count_;

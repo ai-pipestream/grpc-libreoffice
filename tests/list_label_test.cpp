@@ -162,6 +162,8 @@ void verify_list_numbers() {
   check({{1, 1}, {1, 1}, {2, 0}, {2, 0}}, {1, 1, 2, 2});
   // Bullets between the numbers.
   check({{1, 0}, {4, 0}, {5, 0}, {4, 0}}, {1, 2, 1, 2});
+  // Numbers under a bullet are in its list.
+  check({{1, 0}, {4, 0}, {4, 1}, {4, 1}, {1, 0}, {1, 1}}, {1, 2, 2, 2, 1, 1});
 }
 
 // A hidden text is hidden in a label too, unless it is a number that the list
@@ -206,13 +208,16 @@ void verify_redaction_beside_a_list() {
   officev1::TextSpan* span = options.add_redact_spans();
   span->set_char_start(5);
   span->set_char_end(7);
-  const auto paragraphs = paragraphs_of(events_of(
-      "fodt",
-      symbol_text_document(
-          R"(<text:p>Save 50 now</text:p><text:list text:style-name="N"><text:list-item><text:p>item</text:p></text:list-item></text:list>)",
-          R"(<text:list-style style:name="N"><text:list-level-style-number text:level="1" style:num-prefix="%50% " style:num-format="1" style:num-suffix="."/></text:list-style>)"),
-      "all-but-pages", options));
-  require(paragraphs[1].list_label() == "%██% 1.", "a number between percent signs, got: " + paragraphs[1].list_label());
+  for (const std::string number : {"50", "01"}) {
+    const auto paragraphs = paragraphs_of(events_of(
+        "fodt",
+        symbol_text_document(
+            "<text:p>Save " + number + R"( now</text:p><text:list text:style-name="N"><text:list-item><text:p>item</text:p></text:list-item></text:list>)",
+            R"(<text:list-style style:name="N"><text:list-level-style-number text:level="1" style:num-prefix="%)" + number +
+                R"(% " style:num-format="1" style:num-suffix="."/></text:list-style>)"),
+        "all-but-pages", options));
+    require(paragraphs[1].list_label() == "%██% 1.", "a number between percent signs, got: " + paragraphs[1].list_label());
+  }
 }
 
 }  // namespace

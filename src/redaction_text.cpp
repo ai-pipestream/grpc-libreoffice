@@ -80,7 +80,8 @@ rtl::OUString without_number_names(const rtl::OUString& format, sal_Int32 levels
   for (sal_Int32 at = 0; at < format.getLength();) {
     sal_Int32 end = at + 1;
     while (format[at] == '%' && end < format.getLength() && format[end] >= '0' && format[end] <= '9') end++;
-    const sal_Int32 level = end > at + 1 && end < at + 4 ? format.copy(at + 1, end - at - 1).toInt32() : 0;
+    const bool plain = end > at + 1 && end < at + 4 && format[at + 1] != '0';
+    const sal_Int32 level = plain ? format.copy(at + 1, end - at - 1).toInt32() : 0;
     if (level > 0 && level <= levels && end < format.getLength() && format[end] == '%') {
       names->push_back(format.copy(at, end + 1 - at));
       text.append(kNumberName);
