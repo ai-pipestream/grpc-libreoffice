@@ -36,19 +36,19 @@ Intervals covered_by_either(const CodePoints& shown, const CodePoints& stored,
 
 CodePoints masked(CodePoints text, const Intervals& intervals);
 
-// A list format names the numbers it prints ("%1%.%2%"). These names are no
-// text: one character stands for each in the first, and the second puts them
-// back.
-rtl::OUString without_number_names(const rtl::OUString& format, std::vector<rtl::OUString>* names);
+// A list format names the numbers it prints ("%1%.%2%"), of the levels down to
+// its own. These names are no text: one character stands for each in the first,
+// and the second puts them back.
+rtl::OUString without_number_names(const rtl::OUString& format, sal_Int32 levels, std::vector<rtl::OUString>* names);
 rtl::OUString with_number_names(const rtl::OUString& text, const std::vector<rtl::OUString>& names);
 
 // Where the numbers are in a label of that list format; nothing when the label
-// is not of the format.
-Intervals numbers_of_label(const CodePoints& label, const rtl::OUString& format);
+// is not of the format, or when it can be read in more than one way.
+Intervals numbers_of_label(const CodePoints& label, const rtl::OUString& format, sal_Int32 levels);
 
-// The intervals of a label to hide: those the pieces cover, except where a
-// piece is part of one of the numbers.
-Intervals covered_in_label(const CodePoints& shown, const CodePoints& stored, const rtl::OUString& format,
+// The intervals of a label to hide: those the pieces cover as it is shown or as
+// it is stored, except where a piece is part of one of the numbers.
+Intervals covered_in_label(const CodePoints& shown, const CodePoints& stored, const Intervals& numbers,
                            const std::vector<CodePoints>& pieces);
 
 }  // namespace grlibre

@@ -6432,7 +6432,7 @@ bool redact_numbering_levels(const Reference<css::container::XIndexReplace>& rul
       rtl::OUString value;
       if (!(entry.Value >>= value)) continue;
       std::vector<rtl::OUString> numbers;
-      const rtl::OUString text = without_number_names(value, &numbers);
+      const rtl::OUString text = without_number_names(value, level + 1, &numbers);
       if (std::optional<rtl::OUString> masked_value = redact_value(text, region, walk, level_in_symbol)) {
         rewritten.push_back({entry.Name, entry.Handle, css::uno::Any(with_number_names(*masked_value, numbers)),
                              entry.State});

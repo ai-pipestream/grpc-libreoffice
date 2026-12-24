@@ -43,15 +43,17 @@ class ListLabels {
     // font then, whatever the styles say.
     std::string bullet;
     bool own_font = false;
-    // The bullet's code, for a bullet, and the texts around the numbers.
-    std::string stored;
+    // The numbers of the label and the texts around them.
     rtl::OUString format;
   };
   const Level& level_of(const css::uno::Reference<css::beans::XPropertySet>& paragraph, const rtl::OUString& style,
                         sal_Int16 level);
-  // restarts: the paragraph starts to count again. A bullet does too, since it
-  // has no count to go on with.
-  int32_t number_of(const rtl::OUString& list, const rtl::OUString& style, sal_Int16 level, bool restarts);
+  // The number of the list a paragraph is in. A numbered style goes on with the
+  // count that its list is at, whichever style began it, unless the paragraph
+  // starts to count again. A style with bullets has no count to go on with. A
+  // deeper level is in the list around it.
+  int32_t number_of(const rtl::OUString& list, const rtl::OUString& style, sal_Int16 level, bool numbered,
+                    bool restarts);
   bool in_symbol_font(const css::uno::Reference<css::beans::XPropertySet>& paragraph, const Level& level);
 
   css::uno::Reference<css::uno::XInterface> document_;
@@ -60,17 +62,19 @@ class ListLabels {
   // By list style and level: the rules are a copy of the whole style each time
   // they are asked for.
   std::map<std::pair<rtl::OUString, sal_Int16>, Level> levels_;
-  // The number of a list, by the office core's names of the list and its style.
-  // Lists of a Word document that share a definition share the first name, and
-  // so does one list with more than one style. The names differ each time the
-  // document is loaded.
+  // The number of a list, by the office core's names of the list and of the
+  // style of its outermost level. Lists of a Word document that share a
+  // definition share the first name, and so does one list with more than one
+  // style. The names differ each time the document is loaded.
   std::map<std::pair<rtl::OUString, rtl::OUString>, int32_t> lists_;
-  struct Latest {
+  // Where a list is: the number of its latest item, and the one it counts for.
+  struct Current {
     int32_t number = 0;
-    // An item of the outermost level was in it.
+    int32_t counted = 0;
+    // It had an item of the outermost level.
     bool begun = false;
   };
-  std::map<rtl::OUString, Latest> latest_;
+  std::map<rtl::OUString, Current> current_;
   int32_t count_ = 0;
 };
 

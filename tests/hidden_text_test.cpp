@@ -12,45 +12,11 @@
 
 #include "ai/pipestream/office/v1/office_service.pb.h"
 #include "docling_map.h"
+#include "document_fixture.h"
 #include "worker_fixture.h"
 #include "worker_runner.h"
 
 namespace {
-
-namespace officev1 = ai::pipestream::office::v1;
-
-// A Word document around the given body markup.
-std::string word_document(const std::string& body, const std::string& numbering = "",
-                          const std::string& notes = "", const std::string& styles = "") {
-  const std::string schema = "http://schemas.openxmlformats.org/";
-  const std::string type = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
-  const std::string head = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
-  const std::string words_of = " xmlns:w=\"" + schema + "wordprocessingml/2006/main\">";
-  const std::string relation = "Type=\"" + schema + "officeDocument/2006/relationships/";
-  return stored_zip({
-      {"[Content_Types].xml",
-       R"(<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/numbering.xml" ContentType=")" +
-           type + "numbering+xml\"/><Override PartName=\"/word/footnotes.xml\" ContentType=\"" + type +
-           "footnotes+xml\"/><Override PartName=\"/word/styles.xml\" ContentType=\"" + type + "styles+xml\"/></Types>"},
-      {"_rels/.rels",
-       R"(<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>)"},
-      {"word/document.xml",
-       R"(<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>)" +
-           body + "</w:body></w:document>"},
-      {"word/_rels/document.xml.rels",
-       head + "<Relationships xmlns=\"" + schema + "package/2006/relationships\"><Relationship Id=\"rId1\" " +
-           relation + "numbering\" Target=\"numbering.xml\"/><Relationship Id=\"rId2\" " + relation +
-           "footnotes\" Target=\"footnotes.xml\"/><Relationship Id=\"rId3\" " + relation +
-           "styles\" Target=\"styles.xml\"/></Relationships>"},
-      {"word/numbering.xml", head + "<w:numbering" + words_of + numbering + "</w:numbering>"},
-      {"word/footnotes.xml", head + "<w:footnotes" + words_of + notes + "</w:footnotes>"},
-      {"word/styles.xml", head + "<w:styles" + words_of + styles + "</w:styles>"},
-  });
-}
-
-std::string words(const std::string& text) {
-  return "<w:r><w:t xml:space=\"preserve\">" + text + "</w:t></w:r>";
-}
 
 std::string control(const std::string& content) {
   return "<w:sdt><w:sdtPr><w:text/></w:sdtPr><w:sdtContent>" + content + "</w:sdtContent></w:sdt>";
@@ -70,38 +36,6 @@ std::string reference_in(const std::string& font, const std::string& text,
          R"(<w:instrText xml:space="preserve"> REF )" + name + part + " </w:instrText></w:r><w:r>" + look +
          R"(<w:fldChar w:fldCharType="separate"/></w:r>)" + set_in(font, text) + "<w:r>" + look +
          R"(<w:fldChar w:fldCharType="end"/></w:r>)";
-}
-
-std::vector<officev1::StreamPagesResponse> events_of(const std::string& extension,
-                                                     const std::string& document,
-                                                     const std::string& parts,
-                                                     const officev1::StreamOptions& options = {}) {
-  std::vector<std::string> payloads;
-  const auto outcome = run_with_extras("pages", extension, document, options, &payloads, parts);
-  require(outcome.kind == grlibre::WorkerOutcome::Kind::kOk,
-          extension + " document renders ok: " + outcome.detail);
-  std::vector<officev1::StreamPagesResponse> events(payloads.size());
-  for (size_t i = 0; i < payloads.size(); i++) {
-    require(events[i].ParseFromString(payloads[i]), "event parses");
-  }
-  require(!events.empty() && events.back().has_status(), "the stream ends with its status");
-  require(events.back().status().warnings().empty(), "the document is read without a warning");
-  return events;
-}
-
-std::vector<officev1::Paragraph> paragraphs_of(
-    const std::vector<officev1::StreamPagesResponse>& events) {
-  std::vector<officev1::Paragraph> paragraphs;
-  for (const auto& event : events) {
-    if (event.has_paragraph()) paragraphs.push_back(event.paragraph());
-  }
-  return paragraphs;
-}
-
-std::string run_text(const officev1::Paragraph& paragraph) {
-  std::string text;
-  for (const officev1::TextRun& run : paragraph.runs()) text += run.text();
-  return text;
 }
 
 int64_t code_points(const std::string& text) {
@@ -421,8 +355,6 @@ void verify_redaction_of_symbol_text_in_a_comment() {
   expect(comment_after("Smith", symbols + " was Smith", 5), "αβγ was █████");
 }
 
-constexpr const char* kSymbolLook = R"(<w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr>)";
-
 // A numbered paragraph whose label starts with the letters. The look is that
 // of the label in its list, the mark's that of the paragraph's end mark.
 std::string numbered_document(const std::string& letters, const std::string& look, const std::string& mark,
@@ -434,16 +366,6 @@ std::string numbered_document(const std::string& letters, const std::string& loo
           letters + "%1)" + R"("/><w:lvlJc w:val="left"/>)" + look +
           R"(</w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>)",
       "", styles);
-}
-
-// An OpenDocument text that starts with "abg" in the Symbol font. The style T
-// is that font for characters, S too but by name, and P for paragraphs. The
-// office core reads the settings of the styles only with a master page.
-std::string symbol_text_document(const std::string& rest, const std::string& settings = "") {
-  return std::string(R"(<?xml version="1.0" encoding="UTF-8"?>
-<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:form="urn:oasis:names:tc:opendocument:xmlns:form:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:chart="urn:oasis:names:tc:opendocument:xmlns:chart:1.0" office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text"><office:styles><style:style style:name="S" style:family="text"><style:text-properties fo:font-family="Symbol"/></style:style>)") +
-         settings + R"(</office:styles><office:automatic-styles><style:page-layout style:name="L"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29cm"/></style:page-layout><style:style style:name="T" style:family="text"><style:text-properties fo:font-family="Symbol"/></style:style><style:style style:name="P" style:family="paragraph"><style:text-properties style:font-name="Symbol" fo:font-family="Symbol" fo:font-size="12pt"/></style:style></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="L"/></office:master-styles><office:body><office:text>)" +
-         rest + "</office:text></office:body></office:document>";
 }
 
 constexpr const char* kSymbolWords = R"(<text:p><text:span text:style-name="T">abg</text:span></text:p>)";
@@ -812,155 +734,6 @@ void verify_slide_comments_leave_no_marker() {
   require(commented.images == plain.images, "a comment does not change the image of its slide");
 }
 
-// One level of a Word list. The look goes to its label.
-std::string list_level(int number, const std::string& format, const std::string& label, const std::string& font = "") {
-  return "<w:lvl w:ilvl=\"" + std::to_string(number) + "\"><w:start w:val=\"1\"/><w:numFmt w:val=\"" + format +
-         "\"/><w:lvlText w:val=\"" + label + "\"/><w:lvlJc w:val=\"left\"/>" +
-         (font.empty() ? "" : "<w:rPr><w:rFonts w:ascii=\"" + font + "\" w:hAnsi=\"" + font + "\" w:hint=\"default\"/></w:rPr>") +
-         "</w:lvl>";
-}
-
-// A definition of a list, which is also the list of that number.
-std::string list_of(int id, const std::string& levels) {
-  return "<w:abstractNum w:abstractNumId=\"" + std::to_string(id) + "\">" + levels + "</w:abstractNum>";
-}
-std::string use_of(int number, int id, const std::string& changes = "") {
-  return "<w:num w:numId=\"" + std::to_string(number) + "\"><w:abstractNumId w:val=\"" + std::to_string(id) + "\"/>" + changes + "</w:num>";
-}
-
-std::string list_item(int list, int depth, const std::string& text, const std::string& mark = "") {
-  return "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"" + std::to_string(depth) + "\"/><w:numId w:val=\"" +
-         std::to_string(list) + "\"/></w:numPr>" + mark + "</w:pPr>" + words(text) + "</w:p>";
-}
-
-struct Labelled {
-  std::string text;
-  int level;
-  std::string label;
-  bool numbered;
-  int list;
-};
-
-// Reads the document and compares its paragraphs, and the items made of them.
-void require_labels(const std::string& extension, const std::string& document, const std::vector<Labelled>& expected) {
-  const auto events = events_of(extension, document, "all");
-  const auto paragraphs = paragraphs_of(events);
-  auto row = [](const std::string& text, int level, const std::string& label, bool numbered, int list) {
-    return text + "|" + std::to_string(level) + "|" + label + "|" + (numbered ? "number" : "") + "|" + std::to_string(list) + "\n";
-  };
-  std::string got;
-  std::string wanted;
-  for (const auto& paragraph : paragraphs) {
-    got += row(run_text(paragraph), paragraph.list_level(), paragraph.list_label(), paragraph.list_numbered(), paragraph.list_number());
-  }
-  for (const Labelled& one : expected) wanted += row(one.text, one.level, one.label, one.numbered, one.list);
-  require(got == wanted, "the labels, got:\n" + got + "expected:\n" + wanted);
-  grlibre::DoclingMapper mapper;
-  for (const auto& event : events) mapper.consume(event);
-  for (size_t i = 0; i < expected.size(); i++) {
-    const auto& text = mapper.document().texts(static_cast<int>(i));
-    if (text.has_section_header()) continue;
-    require(text.has_list_item() == (expected[i].level >= 0), expected[i].text + " is a list item where it is one");
-    if (!text.has_list_item()) continue;
-    require(text.list_item().marker() == expected[i].label && text.list_item().enumerated() == expected[i].numbered,
-            "the document keeps the label of " + expected[i].text);
-  }
-}
-
-// A list item arrives with the label the page shows before it, and with the
-// list it belongs to.
-void verify_list_labels() {
-  const std::string numbering =
-      list_of(1, list_level(0, "decimal", "%1.") + list_level(1, "lowerLetter", "(%2)") + list_level(2, "upperRoman", "%1.%3")) +
-      list_of(2, list_level(0, "bullet", "\uF0B7", "Symbol") + list_level(1, "bullet", "o", "Courier New") + list_level(2, "bullet", "–")) +
-      list_of(3, list_level(0, "none", "")) + use_of(1, 1) + use_of(2, 2) + use_of(3, 3) +
-      use_of(4, 1, R"(<w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride>)") + use_of(5, 1) +
-      use_of(6, 1, R"(<w:lvlOverride w:ilvl="0">)" + list_level(0, "bullet", "★") + "</w:lvlOverride>") + use_of(7, 2);
-  require_labels("docx",
-                 word_document(list_item(1, 0, "one") + list_item(1, 1, "one a") + list_item(2, 0, "dot") +
-                                   list_item(2, 1, "ring") + list_item(2, 2, "dash") + "<w:p>" + words("text") + "</w:p>" +
-                                   list_item(1, 0, "two") + list_item(1, 2, "two one") + list_item(4, 0, "again") +
-                                   list_item(4, 1, "again a") + list_item(3, 0, "bare") + list_item(5, 0, "goes on") +
-                                   list_item(4, 0, "and on") + list_item(6, 0, "star") + list_item(7, 0, "other dot"),
-                               numbering),
-                 {{"one", 0, "1.", true, 1}, {"one a", 1, "(a)", true, 1}, {"dot", 0, "•", false, 2},
-                  {"ring", 1, "o", false, 2}, {"dash", 2, "–", false, 2}, {"text", -1, "", false, 0},
-                  {"two", 0, "2.", true, 1}, {"two one", 2, "2.I", true, 1}, {"again", 0, "1.", true, 3},
-                  {"again a", 1, "(a)", true, 3}, {"bare", 0, "", false, 4}, {"goes on", 0, "2.", true, 3},
-                  {"and on", 0, "3.", true, 3}, {"star", 0, "★", false, 5}, {"other dot", 0, "•", false, 6}});
-  // In OpenDocument a heading without a number is in the list of the outline.
-  const std::string open = symbol_text_document(
-      R"(<text:h text:outline-level="1">Head</text:h><text:list text:style-name="N"><text:list-item><text:p>first</text:p></text:list-item><text:list-item><text:p>second</text:p></text:list-item></text:list><text:list><text:list-item><text:p>plain</text:p></text:list-item></text:list>)",
-      R"x(<text:list-style style:name="N"><text:list-level-style-number text:level="1" text:style-name="S" style:num-format="a" style:num-suffix=")"/></text:list-style>)x");
-  require_labels("fodt", open,
-                 {{"Head", 0, "", false, 0}, {"first", 0, "α)", true, 1}, {"second", 0, "β)", true, 1}, {"plain", 0, "•", false, 2}});
-  // A deeper item can come first, and an item can have a style of its own.
-  const std::string item = "<text:list-item><text:p>";
-  require_labels("fodt",
-                 symbol_text_document(
-                     R"(<text:list text:style-name="B"><text:list-item><text:list text:style-name="N">)" + item + "deep</text:p></text:list-item></text:list></text:list-item>" +
-                         item + R"(dot</text:p></text:list-item></text:list><text:list text:style-name="N">)" + item + R"(one</text:p></text:list-item><text:list-item text:style-override="O"><text:p>two</text:p></text:list-item>)" + item + "three</text:p></text:list-item></text:list>",
-                     R"x(<text:list-style style:name="B"><text:list-level-style-bullet text:level="1" text:bullet-char="•"/></text:list-style><text:list-style style:name="N"><text:list-level-style-number text:level="1" style:num-format="1" style:num-suffix="."/><text:list-level-style-number text:level="2" style:num-format="1" style:num-suffix=":"/></text:list-style><text:list-style style:name="O"><text:list-level-style-number text:level="1" style:num-format="A" style:num-suffix=")"/></text:list-style>)x"),
-                 {{"deep", 1, "1:", true, 1}, {"dot", 0, "•", false, 1}, {"one", 0, "1.", true, 2}, {"two", 0, "B)", true, 2}, {"three", 0, "3.", true, 2}});
-}
-
-// A label shows the characters of its own font.
-void verify_fonts_of_list_labels() {
-  std::string numbering;
-  std::string uses;
-  std::string body;
-  std::vector<Labelled> expected;
-  auto add = [&](const std::string& format, const std::string& label, const std::string& font, const std::string& shown,
-                 const std::string& mark = "") {
-    const int id = static_cast<int>(expected.size()) + 1;
-    numbering += list_of(id, list_level(0, format, label, font));
-    uses += use_of(id, id);
-    body += list_item(id, 0, "item", mark);
-    expected.push_back({"item", 0, shown, format != "bullet", id});
-  };
-  const std::string symbol(kSymbolLook);
-  add("bullet", "\uF0A7", "Wingdings", "▪");
-  add("bullet", "\uF0FC", "wingdings", "✓");
-  add("bullet", "l", "Wingdings", "●");
-  add("bullet", "l", "Arial", "l");
-  add("bullet", "\uF070", "Wingdings", "□", symbol);
-  add("bullet", "a", "Courier New", "a", symbol);
-  add("bullet", "a", "Symbol", "α");
-  add("bullet", "", "Arial", "");
-  add("lowerLetter", "(%1)", "Symbol", "(α)");
-  add("lowerLetter", "(%1)", "", "(α)", symbol);
-  add("lowerLetter", "(%1)", "", "(a)");
-  require_labels("docx", word_document(body, numbering + uses), expected);
-}
-
-// A hidden text is hidden in a label too, unless it is a number that the list
-// counts to.
-void verify_redaction_beside_a_list() {
-  auto check = [](const std::string& before, const std::string& hidden, int length, const std::string& level,
-                  const std::vector<std::string>& expected) {
-    std::string body = "<w:p>" + words(before + hidden + " there") + "</w:p>";
-    for (size_t i = 0; i < expected.size(); i++) body += list_item(1, 0, "item");
-    officev1::StreamOptions options;
-    officev1::TextSpan* span = options.add_redact_spans();
-    span->set_char_start(static_cast<int>(before.size()));
-    span->set_char_end(static_cast<int>(before.size()) + length);
-    const auto paragraphs = paragraphs_of(
-        events_of("docx", word_document(body, list_of(1, level) + use_of(1, 1)), "all-but-pages", options));
-    require(!run_text(paragraphs[0]).contains(hidden), "the text is hidden, got: " + run_text(paragraphs[0]));
-    for (size_t i = 0; i < expected.size(); i++) {
-      const std::string& label = paragraphs[i + 1].list_label();
-      require(label == expected[i], "the label beside the hidden " + hidden + ", got: " + label);
-    }
-  };
-  check("Age ", "3", 1, list_level(0, "decimal", "%1."), {"1.", "2.", "3."});
-  check("Age ", "3", 1, list_level(0, "decimal", "3-%1"), {"█-1", "█-2", "█-3"});
-  check("See ", "Annex 1", 7, list_level(0, "decimal", "Annex %1"), {"███████", "Annex 2"});
-  check("Word ", "SECRET", 6, list_level(0, "none", "SEC%1RET"), {"██████"});
-  check("Code ", "X", 1, list_level(0, "bullet", "X", "Arial"), {"█"});
-  check("Greek ", "α", 1, list_level(0, "bullet", "a", "Symbol"), {"█"});
-  check("Mark ", "✓", 1, list_level(0, "bullet", "\uF0FC", "Wingdings"), {"█"});
-}
-
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -988,9 +761,6 @@ int main(int argc, char** argv) {
   check("bookmarks", verify_redaction_with_overlapping_bookmarks);
   check("form", verify_form_field_in_a_content_control);
   check("comments", verify_slide_comments_leave_no_marker);
-  check("lists", verify_list_labels);
-  check("list-fonts", verify_fonts_of_list_labels);
-  check("list-redaction", verify_redaction_beside_a_list);
   require(found, "no check is named " + only);
   std::println("hidden_text_test OK");
   return 0;

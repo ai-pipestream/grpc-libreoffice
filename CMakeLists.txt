@@ -221,7 +221,7 @@ endif()
 if(BUILD_TESTING)
   set(GRLIBRE_TESTS event-frame-test png-encode-test gif-palette-test worker-runner-test
       worker-render-test render-service-test docling-map-test metafile-picture-test
-      hidden-text-test symbol-font-test)
+      hidden-text-test list-label-test symbol-font-test)
   add_executable(event-frame-test tests/event_frame_test.cpp src/event_frame.cpp)
   target_include_directories(event-frame-test PRIVATE src)
   target_link_libraries(event-frame-test PRIVATE Threads::Threads grlibre_flags)
@@ -247,6 +247,9 @@ if(BUILD_TESTING)
   add_executable(hidden-text-test tests/hidden_text_test.cpp)
   target_link_libraries(hidden-text-test PRIVATE grlibre_core grlibre_flags)
 
+  add_executable(list-label-test tests/list_label_test.cpp)
+  target_link_libraries(list-label-test PRIVATE grlibre_core grlibre_flags)
+
   add_executable(symbol-font-test tests/symbol_font_test.cpp src/symbol_font.cpp)
   target_include_directories(symbol-font-test PRIVATE src)
   target_link_libraries(symbol-font-test PRIVATE grlibre_flags)
@@ -260,7 +263,7 @@ if(BUILD_TESTING)
   foreach(test_name ${GRLIBRE_TESTS})
     add_test(NAME ${test_name} COMMAND ${test_name})
   endforeach()
-  set_tests_properties(worker-render-test render-service-test metafile-picture-test hidden-text-test PROPERTIES
+  set_tests_properties(worker-render-test render-service-test metafile-picture-test hidden-text-test list-label-test PROPERTIES
     ENVIRONMENT "GRLIBRE_WORKER=$<TARGET_FILE:grlibre-worker>;GRLIBRE_SERVER=$<TARGET_FILE:grlibre-server>"
     SKIP_RETURN_CODE 77)
 endif()
