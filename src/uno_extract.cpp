@@ -59,6 +59,7 @@
 #include <com/sun/star/document/XEmbeddedObjectSupplier2.hpp>
 #include <com/sun/star/document/XEmbeddedObjectSupplier.hpp>
 #include <com/sun/star/document/XRedlinesSupplier.hpp>
+#include <com/sun/star/container/XContentEnumerationAccess.hpp>
 #include <com/sun/star/container/XEnumerationAccess.hpp>
 #include <com/sun/star/container/XNameAccess.hpp>
 #include <com/sun/star/container/XNameContainer.hpp>
@@ -1952,6 +1953,20 @@ void fill_field_run(const Reference<css::text::XTextRange>& range,
   if (marks != nullptr) marks->on_run_text(run->text());
 }
 
+// The names of the pictures and objects a frame portion holds.
+std::vector<std::string> anchored_names(const css::uno::Any& portion) {
+  std::vector<std::string> names;
+  Reference<css::container::XContentEnumerationAccess> access(portion, UNO_QUERY);
+  if (!access.is()) return names;
+  Reference<css::container::XEnumeration> contents =
+      access->createContentEnumeration(oustring("com.sun.star.text.TextContent"));
+  while (contents.is() && contents->hasMoreElements()) {
+    Reference<css::container::XNamed> named(contents->nextElement(), UNO_QUERY);
+    if (named.is() && !named->getName().isEmpty()) names.push_back(utf8(named->getName()));
+  }
+  return names;
+}
+
 // Appends one run per uniformly formatted text portion. When offset is null the
 // runs are outside the body flow and carry char_offset -1; otherwise *offset is
 // the position in the annotation text space and advances by each run's length.
@@ -2002,6 +2017,14 @@ void fill_runs(const Reference<css::container::XEnumerationAccess>& paragraph,
             warner.lose(label + " has a content control whose text cannot be walked");
           }
           continue;
+        }
+        // What stands in the line as a character says where it stands.
+        if (portion_type == "Frame") {
+          for (const std::string& name : anchored_names(element)) {
+            officev1::TextRun* run = runs->Add();
+            run->set_anchored_object(name);
+            run->set_char_offset(offset != nullptr ? *offset : -1);
+          }
         }
         if (marks != nullptr) {
           marks->on_portion(portion_type, range, props, offset);

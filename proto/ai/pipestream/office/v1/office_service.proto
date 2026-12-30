@@ -756,6 +756,10 @@ message TextRun {
   int32 highlight_rgb = 22;
   // Whether a checkbox control ("☒") is checked; unset when a part is redacted.
   optional bool checked = 23;
+  // The name of a picture or an embedded object that stands in the line as
+  // a character at this place (EmbeddedImage.name, EmbeddedObject.name). Such
+  // a run has no text and no length. Empty for every other run.
+  string anchored_object = 24;
 }
 
 // ExtractionGap marks a typed event whose extraction the office core cut
