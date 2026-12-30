@@ -410,6 +410,15 @@ void DoclingMapper::link_child(const std::string& parent_ref,
       return;
     }
   }
+  // A table owns the tables that stand in its cells.
+  const std::string table_prefix = "#/tables/";
+  if (parent_ref.starts_with(table_prefix)) {
+    int index = std::atoi(parent_ref.c_str() + table_prefix.size());
+    if (index >= 0 && index < document_.tables_size()) {
+      document_.mutable_tables(index)->add_children()->set_ref(child_ref);
+      return;
+    }
+  }
   group_by_ref(parent_ref)->add_children()->set_ref(child_ref);
 }
 
@@ -866,8 +875,31 @@ bool DoclingMapper::cell_bbox(
   return true;
 }
 
+void DoclingMapper::fold_held_tables(const officev1::TableCellData& cell,
+                                     const std::string& table_ref,
+                                     docv1::TableCell* out) {
+  if (cell.tables().empty() || table_ref.empty()) return;
+  // One table is what the cell refers to. Several stand in a group, in
+  // their order, and the cell refers to that.
+  std::string parent = table_ref;
+  if (cell.tables_size() > 1) {
+    parent = add_group(table_ref, docv1::GROUP_LABEL_UNSPECIFIED, "cell",
+                       docv1::CONTENT_LAYER_BODY)->self_ref();
+    out->mutable_ref()->set_ref(parent);
+  }
+  for (const officev1::CellTable& held : cell.tables()) {
+    std::string ref;
+    docv1::TableItem* item = add_table(docv1::CONTENT_LAYER_BODY, parent, &ref);
+    if (cell.tables_size() == 1) out->mutable_ref()->set_ref(ref);
+    fold_table(held.table(), item, ref);
+    add_caret_prov(item->mutable_prov(), held.table().page_index(),
+                   held.table().start(), held.table().end(), 0, 0);
+  }
+}
+
 void DoclingMapper::fold_table(const officev1::TableData& table,
-                               docv1::TableItem* item) {
+                               docv1::TableItem* item,
+                               const std::string& table_ref) {
   docv1::TableData* data = item->mutable_data();
   data->set_num_rows(table.rows());
   data->set_num_cols(table.columns());
@@ -887,6 +919,7 @@ void DoclingMapper::fold_table(const officev1::TableData& table,
       if (!cell.name().empty()) unplaced->set_source_name(cell.name());
       unplaced->set_text(cell.text());
       add_run_spans(cell_runs(cell), unplaced->mutable_spans(), "");
+      fold_held_tables(cell, table_ref, unplaced);
       continue;
     }
     int row_span = std::max(1, cell.row_span());
@@ -901,6 +934,7 @@ void DoclingMapper::fold_table(const officev1::TableData& table,
     out->set_col_span(col_span);
     out->set_text(cell.text());
     add_run_spans(cell_runs(cell), out->mutable_spans(), "");
+    fold_held_tables(cell, table_ref, out);
     if (!cell.line_rects().empty()) {
       docv1::BoundingBox box;
       if (cell_bbox(cell.line_rects(), &box)) *out->mutable_bbox() = box;
@@ -942,6 +976,7 @@ void DoclingMapper::fold_table(const officev1::TableData& table,
       slot->set_end_col_offset_idx(cell.end_col_offset_idx());
       if (cell.has_value()) *slot->mutable_value() = cell.value();
       if (cell.has_bbox()) *slot->mutable_bbox() = cell.bbox();
+      if (cell.has_ref()) *slot->mutable_ref() = cell.ref();
     }
   }
 }
@@ -1271,9 +1306,9 @@ void DoclingMapper::on_paragraph(const officev1::Paragraph& paragraph) {
 }
 
 void DoclingMapper::on_table(const officev1::TableData& table) {
-  docv1::TableItem* item = add_table(docv1::CONTENT_LAYER_BODY, "#/body",
-                                     nullptr);
-  fold_table(table, item);
+  std::string ref;
+  docv1::TableItem* item = add_table(docv1::CONTENT_LAYER_BODY, "#/body", &ref);
+  fold_table(table, item, ref);
   if (!table.line_rects().empty()) {
     add_line_prov(item->mutable_prov(), table.line_rects(), 0, 0);
   } else {
