@@ -197,8 +197,16 @@ class DoclingMapper {
   // structurally readable; only a cell name the office core never anchored
   // falls back to a custom field. Cells carrying per-cell line rectangles
   // get a page-local bbox.
+  // With `table_ref`, the item's own ref, the tables that stand in its
+  // cells become tables under it.
   void fold_table(const ai::pipestream::office::v1::TableData& table,
-                  ai::pipestream::document::v1::TableItem* item);
+                  ai::pipestream::document::v1::TableItem* item,
+                  const std::string& table_ref = "");
+  // Folds the tables that stand in `cell` under the table `table_ref` and
+  // makes `out` refer to them.
+  void fold_held_tables(const ai::pipestream::office::v1::TableCellData& cell,
+                        const std::string& table_ref,
+                        ai::pipestream::document::v1::TableCell* out);
 
   // Appends one InlineSpan per coalesced run: adjacent runs agreeing on
   // every character attribute become one span whose range is code points

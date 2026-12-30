@@ -2126,31 +2126,58 @@ bool fill_paragraph(const css::uno::Any& element, int32_t index,
   return true;
 }
 
-// Fills the paragraphs of a text table's cell.
-void fill_cell_paragraphs(const Reference<css::text::XText>& cell, const std::string& label, ListLabels* labels,
-                          officev1::TableCellData* out, Warner& warner) {
+// What reading a text table needs besides the table itself.
+struct TableWalk {
+  const Reference<css::text::XTextViewCursor>& cursor;
+  CaretSpace* space;
+  const PartSelection& parts;
+  ListLabels* labels;
+  SelectionProbe* probe;
+  Warner& warner;
+};
+
+void fill_table(const Reference<css::text::XTextTable>& table, const std::string& label, const TableWalk& walk,
+                int depth, officev1::TableData* out);
+
+// Fills the paragraphs of a text table's cell and the tables that stand in it.
+void fill_cell_content(const Reference<css::text::XText>& cell, const std::string& label, const TableWalk& walk,
+                       int depth, officev1::TableCellData* out) {
+  Warner& warner = walk.warner;
   Reference<css::container::XEnumerationAccess> access(cell, UNO_QUERY);
   if (!access.is()) return warner.lose(label + " paragraphs cannot be walked");
   Reference<css::container::XEnumeration> elements = access->createEnumeration();
   while (elements->hasMoreElements()) {
-    // What is no paragraph is a table in the cell.
+    const css::uno::Any element = elements->nextElement();
     officev1::Paragraph paragraph;
-    if (fill_paragraph(elements->nextElement(), out->paragraphs_size(), {}, nullptr, nullptr, nullptr, nullptr,
-                       &paragraph, labels, warner, true, label + " ")) {
+    if (fill_paragraph(element, out->paragraphs_size(), {}, nullptr, nullptr, nullptr, nullptr, &paragraph,
+                       walk.labels, warner, true, label + " ")) {
       *out->add_paragraphs() = std::move(paragraph);
+      continue;
     }
+    // What is no paragraph is a table in the cell.
+    Reference<css::text::XTextTable> inner(element, UNO_QUERY);
+    if (!inner.is()) continue;
+    const std::string inner_label = label + " table " + std::to_string(out->tables_size());
+    if (depth >= kMaxPortionNesting) {
+      warner.lose(inner_label + " is nested too deep to read");
+      continue;
+    }
+    officev1::CellTable* held = out->add_tables();
+    held->set_paragraphs_before(out->paragraphs_size());
+    held->mutable_table()->set_index(-1);
+    fill_table(inner, inner_label, walk, depth + 1, held->mutable_table());
   }
 }
 
-bool emit_table(const Reference<css::text::XTextTable>& table, int32_t index,
-                const Reference<css::text::XTextViewCursor>& cursor,
-                CaretSpace* space, const PartSelection& parts, ListLabels* labels,
-                SelectionProbe* probe, const EmitFn& emit_fn, Warner& warner) {
-  officev1::StreamPagesResponse event;
-  officev1::TableData* out = event.mutable_table();
-  out->set_index(index);
+// Reads one text table, the tables inside its cells included, into `out`.
+void fill_table(const Reference<css::text::XTextTable>& table, const std::string& label, const TableWalk& walk,
+                int depth, officev1::TableData* out) {
+  const Reference<css::text::XTextViewCursor>& cursor = walk.cursor;
+  CaretSpace* space = walk.space;
+  const PartSelection& parts = walk.parts;
+  SelectionProbe* probe = walk.probe;
+  Warner& warner = walk.warner;
   out->set_page_index(-1);
-  std::string label = "table " + std::to_string(index);
   const size_t losses = warner.losses();
   try {
     out->set_rows(table->getRows()->getCount());
@@ -2188,7 +2215,7 @@ bool emit_table(const Reference<css::text::XTextTable>& table, int32_t index,
       cell_out->set_column(column);
       cell_out->set_name(cell_name);
       cell_out->set_text(shown_text(cell));
-      fill_cell_paragraphs(cell, label + " cell " + cell_name, labels, cell_out, warner);
+      fill_cell_content(cell, label + " cell " + cell_name, walk, depth, cell_out);
       cell_out->set_row_span(1);
       cell_out->set_column_span(1);
       Reference<css::beans::XPropertySet> cell_props(cell, UNO_QUERY);
@@ -2238,6 +2265,16 @@ bool emit_table(const Reference<css::text::XTextTable>& table, int32_t index,
     warner.lose(label + " extraction failed", error);
   }
   warner.mark_gap(losses, out);
+}
+
+bool emit_table(const Reference<css::text::XTextTable>& table, int32_t index,
+                const Reference<css::text::XTextViewCursor>& cursor,
+                CaretSpace* space, const PartSelection& parts, ListLabels* labels,
+                SelectionProbe* probe, const EmitFn& emit_fn, Warner& warner) {
+  officev1::StreamPagesResponse event;
+  officev1::TableData* out = event.mutable_table();
+  out->set_index(index);
+  fill_table(table, "table " + std::to_string(index), TableWalk{cursor, space, parts, labels, probe, warner}, 0, out);
   return emit_fn(event);
 }
 
